@@ -7,6 +7,7 @@ import { MemberDelegationsRepository } from './member-delegations.repository';
 import {
   memberDelegationCreateBodySchema,
   memberDelegationListResponseSchema,
+  memberDelegationTargetsResponseSchema,
   memberDelegationParamsSchema,
   memberDelegationResponseSchema,
   memberDelegationSessionBodySchema,
@@ -55,6 +56,21 @@ export const registerMemberDelegationRoutes = async (app: FastifyInstance): Prom
     async (request, reply) => {
       const identity = memberIdentity(request);
       return reply.send(success(service.list(identity.userId, identity.guildId)));
+    },
+  );
+
+  app.get(
+    `${API_PREFIX}/member-delegations/targets`,
+    {
+      preHandler: app.authenticate,
+      schema: {
+        tags: ['member-delegations'],
+        response: { 200: memberDelegationTargetsResponseSchema },
+      },
+    },
+    async (request, reply) => {
+      const identity = memberIdentity(request);
+      return reply.send(success(service.listTargets(identity.userId, identity.guildId)));
     },
   );
 

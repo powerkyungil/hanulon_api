@@ -87,6 +87,7 @@ describe('member delegation routes', () => {
     const master = await createGuild(app, 'delegation-master', '길드장');
     const owner = await joinGuild(app, master.guildId, 'delegation-owner', '대상 회원');
     const deputy = await joinGuild(app, master.guildId, 'delegation-deputy', '부주 회원');
+    await joinGuild(app, master.guildId, 'delegation-unrelated', '미위임 회원');
 
     const grant = await app.inject({
       method: 'POST',
@@ -121,16 +122,58 @@ describe('member delegation routes', () => {
       },
     });
 
+    app.db
+      .prepare(
+        `
+          INSERT INTO alternate_characters (user_id, character_name, main_class)
+          VALUES (?, ?, ?)
+        `,
+      )
+      .run(owner.userId, '대상 부캐', '바드');
+
+    const targets = await app.inject({
+      method: 'GET',
+      url: '/api/v1/member-delegations/targets',
+      headers: { authorization: `Bearer ${deputy.token}` },
+    });
+    expect(targets.statusCode).toBe(200);
+    expect((targets.json() as { data: unknown[] }).data).toHaveLength(1);
+    expect(targets.json()).toMatchObject({
+      data: [
+        {
+          ownerUserId: owner.userId,
+          ownerNickname: '대상 회원',
+          characters: [
+            { characterKey: `MAIN:${owner.userId}`, characterType: 'MAIN' },
+            {
+              characterKey: `ALTERNATE:${owner.userId}`,
+              characterType: 'ALTERNATE',
+              characterName: '대상 부캐',
+              mainClass: '바드',
+            },
+          ],
+        },
+      ],
+    });
+
     const session = await app.inject({
       method: 'POST',
       url: '/api/v1/member-delegations/session',
       headers: { authorization: `Bearer ${deputy.token}` },
       payload: {
         ownerUserId: owner.userId,
-        characterKey: `MAIN:${owner.userId}`,
+        characterKey: `ALTERNATE:${owner.userId}`,
       },
     });
     expect(session.statusCode).toBe(200);
+    expect(session.json()).toMatchObject({
+      data: {
+        activeCharacter: {
+          characterKey: `ALTERNATE:${owner.userId}`,
+          characterName: '대상 부캐',
+        },
+      },
+    });
     const delegatedToken = (session.json() as { data: { token: string } }).data.token;
 
     const schedules = await app.inject({
@@ -147,6 +190,16 @@ describe('member delegation routes', () => {
     });
     expect(memberList.statusCode).toBe(403);
     expect(memberList.json()).toMatchObject({ error: { code: 'DEPUTY_FEATURE_FORBIDDEN' } });
+
+    const nestedTargets = await app.inject({
+      method: 'GET',
+      url: '/api/v1/member-delegations/targets',
+      headers: { authorization: `Bearer ${delegatedToken}` },
+    });
+    expect(nestedTargets.statusCode).toBe(403);
+    expect(nestedTargets.json()).toMatchObject({
+      error: { code: 'DEPUTY_FEATURE_FORBIDDEN' },
+    });
 
     const supportRequest = await app.inject({
       method: 'POST',
@@ -187,6 +240,14 @@ describe('member delegation routes', () => {
       headers: { authorization: `Bearer ${owner.token}` },
     });
     expect(revoke.statusCode).toBe(204);
+
+    const targetsAfterRevoke = await app.inject({
+      method: 'GET',
+      url: '/api/v1/member-delegations/targets',
+      headers: { authorization: `Bearer ${deputy.token}` },
+    });
+    expect(targetsAfterRevoke.statusCode).toBe(200);
+    expect(targetsAfterRevoke.json()).toEqual({ data: [] });
 
     const revokedSession = await app.inject({
       method: 'GET',

@@ -114,6 +114,91 @@ afterEach(async () => {
 });
 
 describe('deputy feature permissions', () => {
+  it('keeps account activation available alongside deletion', async () => {
+    const app = await createApp();
+    const owner = await createGuild(app, 'deputy-manager', '길드장', 175000);
+    const member = await joinGuild(app, owner.guildId, 'deputy-member', '길드원', 145000);
+    const originalToken = await createDeputySession(app, owner.token, member.userId);
+    const managerHeaders = { authorization: `Bearer ${owner.token}` };
+    const memberHeaders = { authorization: `Bearer ${member.token}` };
+    const deputyHeaders = { authorization: `Bearer ${originalToken}` };
+    const accountsUrl = '/api/v1/deputy-accounts';
+    const listAccounts = () =>
+      app.inject({ method: 'GET', url: accountsUrl, headers: managerHeaders });
+    const accounts = await listAccounts();
+    expect(accounts.statusCode).toBe(200);
+    const [{ id }] = (accounts.json() as { data: { id: number }[] }).data;
+    expect(accounts.json()).toMatchObject({ data: [{ id, isActive: true }] });
+
+    const accountUrl = `${accountsUrl}/${id}`;
+    const updateActive = (isActive: boolean, headers = managerHeaders) =>
+      app.inject({
+        method: 'PUT',
+        url: `${accountUrl}/active`,
+        headers,
+        payload: { isActive },
+      });
+    const deleteAccount = (headers = managerHeaders) =>
+      app.inject({ method: 'DELETE', url: accountUrl, headers });
+    const loginDeputy = () =>
+      app.inject({
+        method: 'POST',
+        url: '/api/v1/deputy-auth/login',
+        payload: { username: 'guild-deputy', password: 'deputy-password' },
+      });
+    const getProfile = (headers: typeof deputyHeaders) =>
+      app.inject({ method: 'GET', url: '/api/v1/deputy/me', headers });
+
+    expect((await updateActive(false, memberHeaders)).statusCode).toBe(403);
+    expect((await deleteAccount(memberHeaders)).statusCode).toBe(403);
+    expect((await updateActive(false)).statusCode).toBe(204);
+    expect((await listAccounts()).json()).toMatchObject({
+      data: [{ id, isActive: false, activeCharacterKey: null }],
+    });
+    expect((await getProfile(deputyHeaders)).statusCode).toBe(401);
+    expect((await loginDeputy()).statusCode).toBe(401);
+
+    expect((await updateActive(true)).statusCode).toBe(204);
+    expect((await listAccounts()).json()).toMatchObject({ data: [{ id, isActive: true }] });
+    expect((await getProfile(deputyHeaders)).statusCode).toBe(401);
+    const reactivated = await loginDeputy();
+    expect(reactivated.statusCode).toBe(200);
+    const { token } = (reactivated.json() as { data: { token: string } }).data;
+    const reactivatedHeaders = { authorization: `Bearer ${token}` };
+    expect((await getProfile(reactivatedHeaders)).statusCode).toBe(200);
+
+    const deleted = await deleteAccount();
+    expect(deleted.statusCode).toBe(204);
+    expect(deleted.body).toBe('');
+    expect((await getProfile(reactivatedHeaders)).statusCode).toBe(401);
+    expect((await listAccounts()).json()).toEqual({ data: [] });
+    const updateDeleted = await updateActive(true);
+    expect(updateDeleted.statusCode).toBe(404);
+    expect(updateDeleted.json()).toMatchObject({ error: { code: 'DEPUTY_ACCOUNT_NOT_FOUND' } });
+
+    const audit = app.db
+      .prepare(
+        `SELECT action, actor_user_id, deputy_account_id, metadata_json
+         FROM deputy_account_audit_logs WHERE guild_id = ? AND actor_user_id = ? ORDER BY id`,
+      )
+      .all(owner.guildId, owner.userId);
+    expect(audit).toMatchObject([
+      { action: 'ACCOUNT_CREATED', deputy_account_id: null },
+      { action: 'ACCOUNT_DEACTIVATED', deputy_account_id: null },
+      { action: 'ACCOUNT_ACTIVATED', deputy_account_id: null },
+      {
+        action: 'ACCOUNT_DELETED',
+        actor_user_id: owner.userId,
+        deputy_account_id: null,
+        metadata_json: JSON.stringify({
+          deputyId: id,
+          username: 'guild-deputy',
+          nickname: '길드 부주',
+        }),
+      },
+    ]);
+  }, 15_000);
+
   it('allows a deputy to read and change only their own nickname before selecting a character', async () => {
     const app = await createApp();
     const owner = await createGuild(app, 'deputy-nickname-owner', '길드장', 175000);

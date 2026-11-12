@@ -10,18 +10,31 @@ const characterSchema = Type.Object({
   combatPower: Type.Integer({ minimum: 0 }),
 });
 
-const accountSchema = Type.Object({
-  id: Type.Integer({ minimum: 1 }),
-  guildId: Type.Integer({ minimum: 1 }),
-  username: Type.String(),
-  nickname: Type.String(),
-  isActive: Type.Boolean(),
-  activeCharacterKey: Type.Union([Type.String(), Type.Null()]),
-  createdAt: Type.String(),
-});
+const accountSchema = Type.Object(
+  {
+    id: Type.Integer({ minimum: 1 }),
+    guildId: Type.Integer({ minimum: 1 }),
+    username: Type.String(),
+    nickname: Type.String(),
+    isActive: Type.Boolean(),
+    activeCharacterKey: Type.Union([Type.String(), Type.Null()]),
+    createdAt: Type.String(),
+  },
+  { additionalProperties: false },
+);
 
 export const deputyCreateBodySchema = Type.Object(
   {
+    username: Type.String({ minLength: 1, maxLength: 32, pattern: '^\\S+$' }),
+    password: Type.String({ minLength: 6, maxLength: 72 }),
+    nickname: Type.String({ minLength: 1, maxLength: 40 }),
+  },
+  { additionalProperties: false },
+);
+
+export const deputyRegisterBodySchema = Type.Object(
+  {
+    code: Type.String({ minLength: 4, maxLength: 32, pattern: '^[A-Za-z0-9_-]+$' }),
     username: Type.String({ minLength: 1, maxLength: 32, pattern: '^\\S+$' }),
     password: Type.String({ minLength: 6, maxLength: 72 }),
     nickname: Type.String({ minLength: 1, maxLength: 40 }),
@@ -91,6 +104,7 @@ export const deputyCreatedResponseSchema = Type.Object({
 export const noContentResponseSchema = Type.Null();
 
 export type DeputyCreateBody = Static<typeof deputyCreateBodySchema>;
+export type DeputyRegisterBody = Static<typeof deputyRegisterBodySchema>;
 export type DeputyPasswordBody = Static<typeof deputyPasswordBodySchema>;
 export type DeputyActiveBody = Static<typeof deputyActiveBodySchema>;
 export type DeputyAccountParams = Static<typeof deputyAccountParamsSchema>;

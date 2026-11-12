@@ -54,6 +54,16 @@ export const memberDelegationListResponseSchema = Type.Object({
   }),
 });
 
+export const memberDelegationTargetsResponseSchema = Type.Object({
+  data: Type.Array(
+    Type.Object({
+      ownerUserId: Type.Integer({ minimum: 1 }),
+      ownerNickname: Type.String(),
+      characters: Type.Array(characterSchema),
+    }),
+  ),
+});
+
 export const memberDelegationResponseSchema = Type.Object({ data: delegationSchema });
 
 export const memberDelegationSessionResponseSchema = Type.Object({

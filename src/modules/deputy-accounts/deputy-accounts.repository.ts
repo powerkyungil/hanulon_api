@@ -62,6 +62,21 @@ export class DeputyAccountsRepository {
     );
   }
 
+  public hasDeputyInvite(code: string): boolean {
+    return Boolean(
+      this.db
+        .prepare(
+          `
+            SELECT 1 AS found
+            FROM invites
+            WHERE code = ? COLLATE NOCASE AND role = 'DEPUTY'
+            LIMIT 1
+          `,
+        )
+        .get(code),
+    );
+  }
+
   public createAccount(
     guildId: number,
     createdBy: number,
@@ -80,6 +95,43 @@ export class DeputyAccountsRepository {
         .run(guildId, username, passwordHash, nickname, createdBy);
       const id = Number(result.lastInsertRowid);
       this.insertAudit(guildId, createdBy, id, 'ACCOUNT_CREATED', { username, nickname });
+      return id;
+    });
+  }
+
+  public createAccountFromInvite(
+    code: string,
+    username: string,
+    passwordHash: string,
+    nickname: string,
+  ): number | null {
+    return withTransaction(this.db, () => {
+      const invite = this.db
+        .prepare(
+          `
+            SELECT guild_id
+            FROM invites
+            WHERE code = ? COLLATE NOCASE AND role = 'DEPUTY'
+            LIMIT 1
+          `,
+        )
+        .get(code) as { guild_id: number } | undefined;
+      if (!invite) return null;
+
+      const result = this.db
+        .prepare(
+          `
+            INSERT INTO deputy_accounts (guild_id, username, password_hash, nickname)
+            VALUES (?, ?, ?, ?)
+          `,
+        )
+        .run(invite.guild_id, username, passwordHash, nickname);
+      const id = Number(result.lastInsertRowid);
+      this.insertAudit(invite.guild_id, null, id, 'ACCOUNT_CREATED', {
+        username,
+        nickname,
+        registrationMethod: 'INVITE_CODE',
+      });
       return id;
     });
   }
@@ -202,6 +254,26 @@ export class DeputyAccountsRepository {
     });
   }
 
+  public deleteAccount(guildId: number, actorUserId: number, id: number): boolean {
+    return withTransaction(this.db, () => {
+      const account = this.findAccount(guildId, id);
+      if (!account) return false;
+
+      const deleted =
+        this.db
+          .prepare('DELETE FROM deputy_accounts WHERE guild_id = ? AND id = ?')
+          .run(guildId, id).changes === 1;
+      if (!deleted) return false;
+
+      this.insertAudit(guildId, actorUserId, null, 'ACCOUNT_DELETED', {
+        deputyId: id,
+        username: account.username,
+        nickname: account.nickname,
+      });
+      return true;
+    });
+  }
+
   public findCharacters(guildId: number): DeputyCharacter[] {
     const rows = this.db
       .prepare(
@@ -298,12 +370,13 @@ export class DeputyAccountsRepository {
   private insertAudit(
     guildId: number,
     actorUserId: number | null,
-    deputyId: number,
+    deputyId: number | null,
     action:
       | 'ACCOUNT_CREATED'
       | 'PASSWORD_RESET'
       | 'ACCOUNT_ACTIVATED'
       | 'ACCOUNT_DEACTIVATED'
+      | 'ACCOUNT_DELETED'
       | 'CHARACTER_SELECTED'
       | 'NICKNAME_UPDATED',
     metadata: Record<string, unknown>,

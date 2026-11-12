@@ -129,7 +129,7 @@ export class GuildRepository {
           SELECT code, role
           FROM invites
           WHERE guild_id = ?
-          ORDER BY CASE role WHEN 'MEMBER' THEN 0 ELSE 1 END
+          ORDER BY CASE role WHEN 'MEMBER' THEN 0 WHEN 'ADMIN' THEN 1 ELSE 2 END
         `,
       )
       .all(guildId) as InviteRow[];

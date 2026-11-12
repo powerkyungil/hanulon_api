@@ -16,6 +16,7 @@ import {
   deputyNicknameBodySchema,
   deputyPasswordBodySchema,
   deputyProfileResponseSchema,
+  deputyRegisterBodySchema,
   deputySelectCharacterBodySchema,
   deputyCharacterResponseSchema,
   noContentResponseSchema,
@@ -25,6 +26,7 @@ import {
   type DeputyLoginBody,
   type DeputyNicknameBody,
   type DeputyPasswordBody,
+  type DeputyRegisterBody,
   type DeputySelectCharacterBody,
 } from './deputy-accounts.schema';
 import { DeputyAccountsService } from './deputy-accounts.service';
@@ -65,6 +67,22 @@ const deputyIdentity = (request: FastifyRequest): { deputyId: number; guildId: n
 
 export const registerDeputyAccountRoutes = async (app: FastifyInstance): Promise<void> => {
   const service = new DeputyAccountsService(new DeputyAccountsRepository(app.db));
+
+  app.post(
+    `${API_PREFIX}/deputy-auth/register`,
+    {
+      schema: {
+        tags: ['deputy-accounts'],
+        body: deputyRegisterBodySchema,
+        response: { 201: deputyCreatedResponseSchema },
+      },
+    },
+    async (request, reply) => {
+      const body = request.body as DeputyRegisterBody;
+      const id = await service.registerWithInvite(body);
+      return reply.code(201).send(success({ id }));
+    },
+  );
 
   app.post(
     `${API_PREFIX}/deputy-auth/login`,
@@ -171,6 +189,24 @@ export const registerDeputyAccountRoutes = async (app: FastifyInstance): Promise
       const params = request.params as DeputyAccountParams;
       const body = request.body as DeputyActiveBody;
       service.setActive(identity.userId, identity.guildId, params.id, body.isActive);
+      return reply.code(204).send();
+    },
+  );
+
+  app.delete(
+    `${API_PREFIX}/deputy-accounts/:id`,
+    {
+      preHandler: app.authenticate,
+      schema: {
+        tags: ['deputy-accounts'],
+        params: deputyAccountParamsSchema,
+        response: { 204: noContentResponseSchema },
+      },
+    },
+    async (request, reply) => {
+      const identity = accountIdentity(request);
+      const params = request.params as DeputyAccountParams;
+      service.deleteAccount(identity.userId, identity.guildId, params.id);
       return reply.code(204).send();
     },
   );

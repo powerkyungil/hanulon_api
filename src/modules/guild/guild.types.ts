@@ -20,7 +20,7 @@ export interface GuildSettingsUpdate {
 
 export interface GuildInvite {
   inviteCode: string;
-  role: 'MEMBER' | 'ADMIN';
+  role: 'MEMBER' | 'ADMIN' | 'DEPUTY';
 }
 
 export type InviteRole = GuildInvite['role'];

@@ -1,6 +1,10 @@
 import { Type, type Static } from '@sinclair/typebox';
 
-const inviteRoleSchema = Type.Union([Type.Literal('MEMBER'), Type.Literal('ADMIN')]);
+const inviteRoleSchema = Type.Union([
+  Type.Literal('MEMBER'),
+  Type.Literal('ADMIN'),
+  Type.Literal('DEPUTY'),
+]);
 const inviteSchema = Type.Object({
   inviteCode: Type.String({ minLength: 4, maxLength: 32 }),
   role: inviteRoleSchema,

@@ -53,6 +53,64 @@ export class DeputyAccountsService {
     }
   }
 
+  public async registerWithInvite(input: {
+    code: string;
+    username: string;
+    password: string;
+    nickname: string;
+  }): Promise<number> {
+    const code = input.code.trim().toUpperCase();
+    const username = input.username.trim();
+    const nickname = input.nickname.trim();
+    if (
+      code.length < 4 ||
+      code.length > 32 ||
+      !/^[A-Z0-9_-]+$/.test(code) ||
+      !username ||
+      username.length > 32 ||
+      /\s/.test(username) ||
+      input.password.length < 6 ||
+      input.password.length > 72 ||
+      !nickname ||
+      nickname.length > 40
+    ) {
+      throw new AppError('DEPUTY_ACCOUNT_INVALID', '부주 계정 정보를 확인해 주세요.', 422);
+    }
+    if (!this.repository.hasDeputyInvite(code)) {
+      throw new AppError(
+        'INVITE_CODE_INVALID',
+        '부주 가입 코드가 올바르지 않거나 현재 길드에서 사용 중이지 않습니다.',
+        422,
+      );
+    }
+    if (this.repository.usernameExists(username)) {
+      throw new AppError('USERNAME_EXISTS', '이미 사용 중인 아이디입니다.', 409);
+    }
+
+    const passwordHash = await bcrypt.hash(input.password, BCRYPT_ROUNDS);
+    try {
+      const id = this.repository.createAccountFromInvite(code, username, passwordHash, nickname);
+      if (id === null) {
+        throw new AppError(
+          'INVITE_CODE_INVALID',
+          '부주 가입 코드가 올바르지 않거나 현재 길드에서 사용 중이지 않습니다.',
+          422,
+        );
+      }
+      return id;
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      if (
+        error instanceof Error &&
+        (error.message.includes('UNIQUE constraint failed') ||
+          error.message.includes('USERNAME_EXISTS'))
+      ) {
+        throw new AppError('USERNAME_EXISTS', '이미 사용 중인 아이디입니다.', 409);
+      }
+      throw error;
+    }
+  }
+
   public async updatePassword(
     actorUserId: number,
     guildId: number,
@@ -72,8 +130,16 @@ export class DeputyAccountsService {
     isActive: boolean,
   ): void {
     this.requireManager(actorUserId, guildId);
-    this.requireAccount(guildId, deputyId);
-    this.repository.setActive(guildId, actorUserId, deputyId, isActive);
+    if (!this.repository.setActive(guildId, actorUserId, deputyId, isActive)) {
+      throw new AppError('DEPUTY_ACCOUNT_NOT_FOUND', '부주 계정을 찾을 수 없습니다.', 404);
+    }
+  }
+
+  public deleteAccount(actorUserId: number, guildId: number, deputyId: number): void {
+    this.requireManager(actorUserId, guildId);
+    if (!this.repository.deleteAccount(guildId, actorUserId, deputyId)) {
+      throw new AppError('DEPUTY_ACCOUNT_NOT_FOUND', '부주 계정을 찾을 수 없습니다.', 404);
+    }
   }
 
   public getCharacters(guildId: number): DeputyCharacter[] {

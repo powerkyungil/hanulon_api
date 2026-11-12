@@ -1,11 +1,17 @@
 import type Database from 'better-sqlite3';
 
 import { withTransaction } from '../../infrastructure/db/transaction';
+import {
+  makeCharacterKey,
+  type CharacterIdentity,
+  type CharacterType,
+} from '../../shared/character-identity';
 import type { UserRole } from '../auth/auth.types';
 import type {
   DelegationUser,
   MemberDelegation,
   MemberDelegationLists,
+  MemberDelegationTarget,
 } from './member-delegations.types';
 
 interface UserRow {
@@ -30,6 +36,15 @@ interface DelegationRow {
   created_at: string;
   updated_at: string;
   revoked_at: string | null;
+}
+
+interface DelegationTargetCharacterRow {
+  owner_user_id: number;
+  owner_nickname: string;
+  character_type: CharacterType;
+  character_name: string;
+  main_class: string;
+  combat_power: number;
 }
 
 const mapUser = (row: UserRow): DelegationUser => ({
@@ -104,6 +119,79 @@ export class MemberDelegationsRepository {
       owned: rows.filter((row) => row.owner_user_id === userId).map(mapDelegation),
       received: rows.filter((row) => row.deputy_user_id === userId).map(mapDelegation),
     };
+  }
+
+  public findTargets(guildId: number, deputyUserId: number): MemberDelegationTarget[] {
+    const rows = this.db
+      .prepare(
+        `
+          WITH eligible_owners AS (
+            SELECT owner.id, owner.nickname
+            FROM member_delegations AS d
+            JOIN users AS owner ON owner.id = d.owner_user_id
+            JOIN users AS deputy ON deputy.id = d.deputy_user_id
+            WHERE d.guild_id = ?
+              AND d.deputy_user_id = ?
+              AND d.is_active = 1
+              AND owner.guild_id = d.guild_id
+              AND owner.role = 'MEMBER'
+              AND owner.is_active = 1
+              AND deputy.guild_id = d.guild_id
+              AND deputy.role = 'MEMBER'
+              AND deputy.is_active = 1
+          ), target_characters AS (
+            SELECT
+              owner.id AS owner_user_id,
+              owner.nickname AS owner_nickname,
+              'MAIN' AS character_type,
+              owner.nickname AS character_name,
+              COALESCE(c.main_class, '') AS main_class,
+              COALESCE(c.combat_power, 0) AS combat_power
+            FROM eligible_owners AS owner
+            LEFT JOIN characters AS c ON c.user_id = owner.id
+
+            UNION ALL
+
+            SELECT
+              owner.id AS owner_user_id,
+              owner.nickname AS owner_nickname,
+              'ALTERNATE' AS character_type,
+              ac.character_name,
+              ac.main_class AS main_class,
+              COALESCE(c.combat_power, 0) AS combat_power
+            FROM eligible_owners AS owner
+            JOIN alternate_characters AS ac ON ac.user_id = owner.id
+            LEFT JOIN characters AS c ON c.user_id = owner.id
+          )
+          SELECT * FROM target_characters
+          ORDER BY owner_nickname COLLATE NOCASE ASC,
+            CASE character_type WHEN 'MAIN' THEN 0 ELSE 1 END ASC,
+            character_name COLLATE NOCASE ASC
+        `,
+      )
+      .all(guildId, deputyUserId) as DelegationTargetCharacterRow[];
+
+    const targets = new Map<number, MemberDelegationTarget>();
+    for (const row of rows) {
+      const target = targets.get(row.owner_user_id) ?? {
+        ownerUserId: row.owner_user_id,
+        ownerNickname: row.owner_nickname,
+        characters: [],
+      };
+      const character: CharacterIdentity = {
+        characterKey: makeCharacterKey(row.character_type, row.owner_user_id),
+        characterType: row.character_type,
+        ownerUserId: row.owner_user_id,
+        ownerNickname: row.owner_nickname,
+        characterName: row.character_name,
+        mainClass: row.main_class,
+        combatPower: row.combat_power,
+      };
+      target.characters.push(character);
+      targets.set(row.owner_user_id, target);
+    }
+
+    return [...targets.values()];
   }
 
   public findDelegation(

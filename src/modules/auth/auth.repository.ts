@@ -101,7 +101,7 @@ export class AuthRepository {
         `
           SELECT guild_id, role
           FROM invites
-          WHERE code = ? COLLATE NOCASE
+          WHERE code = ? COLLATE NOCASE AND role IN ('ADMIN', 'MEMBER')
           LIMIT 1
         `,
       )

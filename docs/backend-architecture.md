@@ -282,15 +282,18 @@ modules/schedules/
 /api/v1/auth/register
 /api/v1/auth/me
 /api/v1/auth/invites
+/api/v1/deputy-auth/register
 /api/v1/deputy-auth/login
 /api/v1/deputy-accounts
 /api/v1/deputy-accounts/:id/password
 /api/v1/deputy-accounts/:id/active
+/api/v1/deputy-accounts/:id
 /api/v1/deputy/me
 /api/v1/deputy/characters
 /api/v1/deputy/active-character
 /api/v1/member-delegations
 /api/v1/member-delegations/:deputyUserId
+/api/v1/member-delegations/targets
 /api/v1/member-delegations/session
 /api/v1/guild/settings
 /api/v1/guild/master
@@ -373,12 +376,13 @@ modules/schedules/
 - 길드 설정 조회는 활성 길드원 모두 가능하며, 수정은 `MASTER`만 수행한다.
 - 길드명 변경 시 대소문자를 구분하지 않고 전체 길드에서 중복을 검사한다.
 - 전투력 수정 허용 여부는 `guild_settings.allow_member_combat_power_edit`에 저장한다.
-- 가입 코드는 `MASTER`만 조회·발급하며 길드와 대상 역할별로 하나만 유지한다.
+- 가입 코드는 `MASTER`만 조회·발급하며 길드와 대상 역할(`MEMBER`, `ADMIN`, `DEPUTY`)별로 하나만 유지한다. `DEPUTY` 가입 코드는 일반 회원 가입에 사용할 수 없다.
 - 길드 생성 transaction에서 6자리 대문자 영문·숫자 MEMBER 기본 가입 코드를 함께 발급한다. DB 전역 unique 제약과 최대 100회 충돌 재생성으로 다른 길드 코드와 겹치지 않게 한다.
 - 길드 생성 회원가입 응답은 `inviteCode`에 생성된 MEMBER 기본 코드를 포함해 클라이언트가 가입 완료 화면에 즉시 표시할 수 있게 한다. 기존 길드 가입 응답에는 이 필드가 없다.
 - 기존 길드 중 MEMBER 코드가 없는 길드는 서버 시작 시 같은 생성·충돌 재시도 규칙으로 길드별 코드를 채운다.
 - 새 가입 코드를 발급하면 같은 역할의 기존 코드는 즉시 사용할 수 없게 된다.
 - 사용자 지정 코드는 4~32자의 영문자·숫자·`_`·`-`만 허용하고 서버에서 대문자로 정규화한다.
+- `POST /api/v1/auth/invites`는 `targetRole: "DEPUTY"`로 부주 가입 코드를 발급·교체하며, 같은 역할의 이전 코드는 즉시 무효화한다.
 - legacy 설정 요청의 Discord 필드는 호환 목적으로 입력만 허용하며 저장·응답·로그에서 제외한다.
 - 설정 변경과 가입 코드 교체는 비밀값 없이 `guild_audit_logs`에 기록한다.
 
@@ -432,9 +436,14 @@ FCM 푸시 API와 보스 일정 알림은 다음 정책을 사용한다.
 부주 계정과 캐릭터 대리 참여는 다음 정책을 사용한다.
 
 - 부주 계정은 길드 단위로 생성하며 로그인 아이디는 일반 사용자 계정과 전역에서 중복될 수 없다. 부주 계정은 특정 캐릭터에 종속되지 않는다.
+- 길드장은 `GET/POST /api/v1/auth/invites`에서 `DEPUTY` 가입 코드를 조회·발급하고 가입할 부주에게 전달한다. `POST /api/v1/deputy-auth/register`는 `{ "code": "...", "username": "...", "password": "...", "nickname": "..." }`을 받아 코드가 가리키는 길드의 `deputy_accounts`에 계정을 생성한다. 계정 생성 후 `POST /api/v1/deputy-auth/login`으로 로그인한다.
+- 가입 코드의 역할은 `DEPUTY`로 고정되며 일반 회원 가입 endpoint에서는 사용할 수 없다. 부주 계정은 `users` 역할이나 일반 회원 권한을 받지 않는다.
+- 가입된 계정의 username은 일반 사용자와 부주 계정 전체에서 전역 중복을 허용하지 않는다. 코드 교체 직후 등록 시점에 다시 유효성을 확인하고, 계정 생성과 감사 로그를 transaction으로 저장한다.
 - `POST /api/v1/deputy-auth/login`은 부주 전용 access token을 발급한다. `GET /api/v1/deputy/characters`에서 같은 길드의 활성 본캐·부캐를 확인하고 `PUT /api/v1/deputy/active-character`로 현재 행동 캐릭터를 선택한다.
 - `GET /api/v1/deputy/me`는 본인 부주 계정 프로필을 조회하며, `PUT /api/v1/deputy/me`의 `{ "nickname": "새 닉네임" }`으로 본인 닉네임만 변경한다. 캐릭터 선택 전에도 사용할 수 있고, 응답은 갱신된 프로필을 반환한다.
-- 운영진 API는 `GET/POST /api/v1/deputy-accounts`, `PUT /api/v1/deputy-accounts/:id/password`, `PUT /api/v1/deputy-accounts/:id/active`다. 계정 비활성화와 비밀번호 변경은 기존 세션을 무효화한다.
+- `MASTER`·`ADMIN`은 같은 길드에서 `GET/POST /api/v1/deputy-accounts`로 부주 계정을 조회·생성하고 `PUT /api/v1/deputy-accounts/:id/password`로 비밀번호를 재설정할 수 있다. 목록 응답은 `isActive`를 포함한다. 길드장은 가입 코드를 전달해 부주가 직접 등록하도록 할 수 있다.
+- 기존 앱은 `PUT /api/v1/deputy-accounts/:id/active`에 `{ "isActive": false }` 또는 `{ "isActive": true }`를 보내 계정을 비활성화하거나 다시 활성화한다. 성공 응답은 `204 No Content`다. 비밀번호 재설정과 활성 상태 변경은 `token_version`을 증가시켜 기존 세션을 무효화하며, 비활성화 시 선택한 캐릭터도 해제한다.
+- `DELETE /api/v1/deputy-accounts/:id`는 같은 길드의 부주 계정을 삭제하고 `204 No Content`를 반환한다. 기존 세션은 무효화된다. 계정 삭제와 행위자·계정 ID·아이디·닉네임을 담은 `ACCOUNT_DELETED` 감사 로그 저장은 같은 트랜잭션에서 수행한다. 일정·투표·손지원 기록은 보존하고, 부주 계정 외래 키는 `ON DELETE SET NULL`로 정리한다.
 - 부주 접근 범위는 일정 조회·참여(보스 정의 `GET /api/v1/bosses` 포함), 보스 투표 조회·참여, 손지원 요청·신청·매칭, 콘텐츠 그룹 조회로 한정한다. 일정·투표 설정/삭제/마감/통계 관리, 운영 메뉴, 콘텐츠 그룹 편성 변경은 금지한다.
 - 부주의 일정·투표 참여는 선택된 캐릭터의 소유 회원과 캐릭터 종류를 기록하며 행위자는 부주 계정으로 남긴다. 기능 사용 전 유효한 캐릭터 선택이 필요하다.
 - 일반 길드원은 별도 위임 등록 없이 같은 길드의 캐릭터를 대상으로 참여할 수 있다. 요청에서 `characterKey`를 생략하면 본캐이며, 지정 시 서버가 같은 길드의 활성 캐릭터인지 확인한다.
@@ -446,15 +455,16 @@ FCM 푸시 API와 보스 일정 알림은 다음 정책을 사용한다.
 
 - `MEMBER`가 같은 길드의 다른 활성 `MEMBER`를 자신의 부주로 등록·해제할 수 있다. `MASTER`·`ADMIN` 계정과 자기 자신은 대상에서 제외한다.
 - `POST /api/v1/member-delegations`의 로그인 회원을 위임 주체로 보고 `{ "deputyUserId": 123 }`으로 부주를 등록한다. `DELETE /api/v1/member-delegations/:deputyUserId`는 등록한 회원만 호출할 수 있다.
-- 부주 회원은 `POST /api/v1/member-delegations/session`으로 위임 대상 회원과 대상 캐릭터를 지정해 별도 access token을 발급받는다. 대상 캐릭터를 생략하면 대상 회원의 본캐를 사용한다.
+- 부주 회원은 기본 MEMBER access token으로 `GET /api/v1/member-delegations/targets`를 호출해 현재 활성 위임 관계가 있는 회원과 그 회원의 활성 본캐·부캐를 조회한다. 대상 회원의 아이디·닉네임과 캐릭터 키·종류·이름·클래스·전투력을 반환하며, 해제된 관계·비활성 회원·운영진·다른 길드의 캐릭터는 반환하지 않는다.
+- 부주 회원은 `POST /api/v1/member-delegations/session`으로 위임 대상 회원과 대상 캐릭터를 지정해 별도 access token을 발급받는다. 대상 캐릭터를 생략하면 대상 회원의 본캐를 사용한다. 부주 중 다른 위임 회원이나 캐릭터로 전환할 때도 기본 MEMBER token으로 같은 endpoint를 호출해 새 제한 세션을 발급받는다.
 - 위임 token은 `MEMBER_DEPUTY` principal로 식별하며, 요청 시점마다 위임 관계·두 회원의 활성 상태·현재 역할·대상 캐릭터를 DB에서 다시 확인한다. 위임이 해제되면 기존 token은 즉시 401이 된다.
 - `MEMBER_DEPUTY`의 기능 범위는 기존 `DEPUTY` allowlist와 동일하다. 대상 회원의 `MASTER`·`ADMIN` 권한은 승계하지 않는다.
 - 업무 데이터에는 대상 회원·캐릭터를 소유자로, 실제 로그인한 부주 회원을 행위자로 저장한다. 일정·투표·손지원 감사 로그와 손지원 요청·신청 row에 실제 행위자 ID를 남긴다.
 
 부주 계정 데이터는 다음을 기준으로 한다.
 
-- `deputy_accounts`는 길드, 로그인 아이디, bcrypt 비밀번호 해시, 활성 상태, 선택 캐릭터 키, token version을 저장한다. 계정 비밀번호 원문은 저장하지 않는다.
-- `deputy_account_audit_logs`는 운영진의 계정 생성·비밀번호 변경·활성 상태 변경과 부주의 캐릭터 선택·닉네임 변경을 행위자 사용자 또는 부주 계정으로 기록한다.
+- `deputy_accounts`는 길드, 로그인 아이디, bcrypt 비밀번호 해시, 계정 활성 상태, 선택 캐릭터 키, token version을 저장한다. 비활성 계정은 로그인할 수 없으며 계정 비밀번호 원문은 저장하지 않는다.
+- `deputy_account_audit_logs`는 계정 생성·비밀번호 변경·활성화·비활성화·삭제와 부주의 캐릭터 선택·닉네임 변경을 행위자 사용자 또는 부주 계정으로 기록한다.
 - `member_delegations`는 길드·대상 회원·부주 회원·활성 상태·해제 시각을 저장하고, `member_delegation_audit_logs`는 등록·해제 행위를 기록한다. 재요청으로 기존 해제 관계를 다시 등록하면 같은 관계를 활성화하고 등록 감사 로그를 남긴다.
 - `support_requests.actor_user_id`와 `support_applications.actor_user_id`는 기존 회원 부주의 실제 행위자를 저장하며, 기존 길드 공용 부주 계정은 `actor_deputy_id`를 함께 사용한다.
 - `boss_participants`의 기본키는 `(guild_id, vote_key, user_id, character_type)`이며 기존 참여 데이터는 본캐·본인 행위자로 migration한다.
@@ -560,11 +570,12 @@ FCM 푸시 API와 보스 일정 알림은 다음 정책을 사용한다.
 - 모든 쓰기 API는 로그인 여부와 역할을 서버에서 확인한다.
 - 리소스 소유권 확인이 필요한 경우 역할 검사 후 소유자·길드 범위를 추가 확인한다.
 - `MASTER` 계정 삭제·역할 변경·비밀번호 초기화는 별도 policy function을 사용한다.
-- 길드 공용 부주 계정은 `users`의 역할이 아니라 길드 전체에 속한 별도 계정이다. `MASTER`·`ADMIN`만 생성·비밀번호 재설정·활성화를 할 수 있고, 부주 계정 자체에는 보스 일정·투표·손지원 매칭·콘텐츠 그룹 조회 외 API 접근을 허용하지 않는다. 단, 활성 캐릭터 선택 없이 본인 프로필을 조회하고 닉네임을 변경하는 것은 허용한다.
+- 길드 공용 부주 계정은 `users`의 역할이 아니라 길드 전체에 속한 별도 계정이다. `MASTER`는 부주 가입 코드를 발급하고, `MASTER`·`ADMIN`은 직접 계정 생성·비밀번호 재설정·계정 삭제를 할 수 있다. 부주 계정 자체에는 보스 일정·투표·손지원 매칭·콘텐츠 그룹 조회 외 API 접근을 허용하지 않는다. 단, 활성 캐릭터 선택 없이 본인 프로필을 조회하고 닉네임을 변경하는 것은 허용한다.
 - 부주는 같은 길드의 활성 본캐 또는 부캐 하나를 선택해 행동한다. 특정 본캐와 부주 계정의 사전 위임 관계는 만들지 않으며, 부주 계정은 선택 캐릭터를 바꿀 수 있다. 선택 캐릭터 소유자의 권한은 부주에게 승계되지 않는다.
 - 기존 `MEMBER` 간 위임은 `member_delegations`에 저장하며, 위임 주체와 대상 회원 모두 활성 `MEMBER`여야 한다. 부주 회원은 위임 대상의 본캐 또는 부캐를 지정한 `MEMBER_DEPUTY` token으로만 행동하고, 일반 로그인 token의 권한이나 대상 회원의 역할을 변경하지 않는다.
+- `GET /api/v1/member-delegations/targets`와 위임 세션 발급은 기본 `USER` principal로만 가능하다. `MEMBER_DEPUTY` 또는 길드 공용 `DEPUTY` token으로 대상 목록을 열거나 다른 세션을 발급할 수 없으며, 대상 목록은 매 요청 시 활성 위임 관계와 양쪽 회원 상태를 DB에서 확인한다.
 - 부주 기능 제한은 UI가 아닌 auth plugin에서 HTTP method와 경로 allowlist로 최종 적용한다. 보스 정의는 `GET /api/v1/bosses`만 허용하고, 콘텐츠 그룹 화면은 `GET /api/v1/content-groups`와 최소 프로필 응답의 `GET /api/v1/content-groups/roster`만 허용한다. 전체 회원 프로필 `GET /api/v1/members`는 허용하지 않는다. 본인 프로필 조회·닉네임 변경은 활성 캐릭터 선택 없이 허용하며, 그 밖의 기능은 유효한 캐릭터 선택을 요구한다.
-- 비밀번호 재설정과 계정 활성 상태 변경은 `token_version`을 증가시켜 기존 부주 JWT를 무효화한다. 비활성화 시 선택 캐릭터도 해제한다.
+- 비밀번호 재설정은 `token_version`을 증가시켜 기존 부주 JWT를 무효화한다. 계정 삭제 시 인증 plugin이 계정 row를 찾지 못하므로 기존 JWT를 거절한다.
 - 투표 참여 요청의 행위자 계정과 대상 캐릭터를 분리한다. 일반 길드원은 같은 길드의 모든 활성 본캐·부캐를 대상으로 투표할 수 있고, 부주는 현재 선택 캐릭터만 대상으로 할 수 있다. 참여 목록에는 대리 행위자의 계정 종류·ID·닉네임을 표시한다.
 - `MEMBER_DEPUTY`의 투표·일정 참여는 대상 회원의 캐릭터를 `user_id`로 저장하고 실제 부주 회원을 `actor_user_id`로 감사한다. 길드 공용 부주는 기존처럼 `actor_deputy_id`를 사용한다.
 - 일정 등록·컷·멍·투표 마감·투표 삭제·컬렉션 타인 수정은 명시적인 permission code를 문서화한다.
@@ -785,6 +796,7 @@ Flutter 이미지 선택
 - 정상 응답 JSON schema와 오류 응답 schema를 함께 검증한다.
 - 401, 403, 404, 409, 422를 각각 고정한다.
 - token 없는 요청, 잘못된 role, 다른 사용자의 리소스 접근을 테스트한다.
+- 회원 부주 대상 목록에는 현재 활성 위임 회원의 본캐·부캐만 포함하고 위임 해제 후 목록에서 제외되는지 검증한다.
 - 분배 초안 가시성, MASTER 전용 mutation, 확정 후 수정 차단, 재개방과 스냅샷 보존을 테스트한다.
 - 길드별 연합분배율 구간 설정은 모든 활성 길드원이 조회하고 `MASTER`만 변경한다. 구간은 80,000~89,999, 90,000~99,999, 100,000~104,999부터 시작해 이후 5,000 단위로 연속되어야 하며 새 분배 기간의 전투력 스냅샷에 자동 적용한다.
 
@@ -913,5 +925,9 @@ Flutter 이미지 선택
 | 2026-10-06 | 부주 화면 조회 경로 보완 | 일정 화면의 보스 정의 조회를 허용하고 콘텐츠 그룹용 최소 회원 명단 API를 분리해 전체 프로필 노출 없이 조회를 완성함 |
 | 2026-10-06 | 부주 본인 닉네임 변경 허용 | 본인 계정만 수정하도록 제한하고 변경 행위와 이전·새 닉네임을 감사 로그에 보존함 |
 | 2026-10-07 | 기존 MEMBER 간 부주 위임 추가 | 별도 계정 없이 회원 간 위임 세션을 발급하되, 대상 회원 권한을 승계하지 않고 실제 행위자와 대상 캐릭터를 분리 기록함 |
+| 2026-10-07 | 회원 부주 대상 캐릭터 조회 API 추가 | 활성 위임 대상과 해당 회원의 캐릭터만 조회하고 기존 세션 발급 API로 캐릭터 전환을 지원함 |
+| 2026-10-08 | 부주 계정 삭제 API 추가 | 활성 상태 변경 API를 제거하고 감사 가능한 계정 삭제와 기존 세션 무효화를 적용함 |
+
+| 2026-10-08 | 부주 가입 코드 등록 추가 | 길드장이 발급한 DEPUTY 전용 가입 코드로 별도 부주 principal 계정을 직접 등록하도록 함 |
 
 새로운 기술 선택이나 기존 결정을 뒤집는 변경은 이 표에 날짜·대안·선택 이유를 추가한다.

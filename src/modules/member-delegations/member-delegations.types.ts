@@ -30,6 +30,12 @@ export interface MemberDelegationLists {
   received: MemberDelegation[];
 }
 
+export interface MemberDelegationTarget {
+  ownerUserId: number;
+  ownerNickname: string;
+  characters: CharacterIdentity[];
+}
+
 export interface MemberDelegationSession {
   owner: DelegationUser;
   deputy: DelegationUser;

@@ -6,6 +6,7 @@ import type {
   MemberDelegation,
   MemberDelegationLists,
   MemberDelegationSession,
+  MemberDelegationTarget,
 } from './member-delegations.types';
 
 export class MemberDelegationsService {
@@ -17,6 +18,11 @@ export class MemberDelegationsService {
   public list(userId: number, guildId: number): MemberDelegationLists {
     this.requireActiveMember(userId, guildId);
     return this.repository.findLists(guildId, userId);
+  }
+
+  public listTargets(deputyUserId: number, guildId: number): MemberDelegationTarget[] {
+    this.requireActiveMember(deputyUserId, guildId);
+    return this.repository.findTargets(guildId, deputyUserId);
   }
 
   public grant(userId: number, guildId: number, deputyUserId: number): MemberDelegation {
