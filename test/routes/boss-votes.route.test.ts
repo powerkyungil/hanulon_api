@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { buildApp } from '../../src/app';
+import { DEFAULT_BOSS_DEFINITIONS } from '../../src/modules/bosses/bosses.constants';
+import { BossesRepository } from '../../src/modules/bosses/bosses.repository';
 import { createTestConfig } from '../helpers/test-config';
 
 const openApps: Array<Awaited<ReturnType<typeof buildApp>>> = [];
@@ -448,7 +450,7 @@ describe('boss vote routes', () => {
     ]);
   });
 
-  it('keeps targeted votes visible after boss definitions are reset', async () => {
+  it('keeps targeted votes visible after the catalog sync recreates the boss definition', async () => {
     const app = await createApp();
     const owner = await createGuild(app, '보스 초기화 보존 길드', 'bossresetowner');
     const member = await joinGuild(app, owner.guildId, 'MEMBER', 'bossresetmember');
@@ -468,15 +470,30 @@ describe('boss vote routes', () => {
       ).statusCode,
     ).toBe(200);
 
-    expect(
+    // A catalog revision without the boss deletes its definition (and current
+    // schedule); the next lookup on the real catalog adds it back with a new id.
+    const repository = new BossesRepository(app.db);
+    const definitionId = () =>
       (
-        await app.inject({
-          method: 'POST',
-          url: '/api/v1/bosses/reset',
-          headers: auth(owner.token),
-        })
-      ).statusCode,
-    ).toBe(204);
+        app.db
+          .prepare(
+            'SELECT id FROM boss_definitions WHERE guild_id = ? AND type = ? AND region = ? AND boss = ?',
+          )
+          .get(owner.guildId, bossKey.type, bossKey.region, bossKey.boss) as
+          { id: number } | undefined
+      )?.id;
+    const originalDefinitionId = definitionId();
+    repository.syncCatalog(
+      owner.guildId,
+      DEFAULT_BOSS_DEFINITIONS.filter(
+        (definition) =>
+          definition.type !== bossKey.type ||
+          definition.region !== bossKey.region ||
+          definition.boss !== bossKey.boss,
+      ),
+      'catalog-without-target-boss',
+    );
+    expect(definitionId()).toBeUndefined();
 
     const votes = await app.inject({
       method: 'GET',
@@ -486,6 +503,8 @@ describe('boss vote routes', () => {
     expect((votes.json() as { data: Array<Record<string, unknown>> }).data).toContainEqual(
       expect.objectContaining({ voteKey, isHistory: true, participantCount: 1 }),
     );
+    expect(definitionId()).toEqual(expect.any(Number));
+    expect(definitionId()).not.toBe(originalDefinitionId);
     const month = new Date(spawnTime + 9 * 3_600_000).toISOString().slice(0, 7);
     const stats = await app.inject({
       method: 'GET',

@@ -751,8 +751,12 @@ describe('member profile routes', () => {
     });
 
     const personalTextValues = ['thor', '토르', '203.0.113.77'];
+    // boss_definitions holds only the server boss catalog, which includes a boss
+    // named '토르'; members can no longer write to it.
     const tables = app.db
-      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name <> 'boss_definitions'",
+      )
       .all() as Array<{ name: string }>;
     for (const { name } of tables) {
       const textColumns = (

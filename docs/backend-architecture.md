@@ -188,7 +188,7 @@ modules/schedules/
 | `member-delegations` | 기존 MEMBER 간 부주 위임, 제한 세션 발급·해제  | member_delegations, member_delegation_audit_logs          |
 | `guild`              | 길드명, 운영 정책, 서버 시간          | guild_settings                                            |
 | `members`            | 길드원 목록, 역할, 프로필             | users, characters                                         |
-| `bosses`             | 보스 정의와 순서                      | custom_bosses                                             |
+| `bosses`             | 서버 고정 보스 목록, 길드별 동기화    | boss_definitions, boss_catalog_sync_state                 |
 | `schedules`          | 현재 일정, 컷·멍, 일정 입력           | boss_schedules, schedule_history                          |
 | `boss-votes`         | 투표 이벤트, 참여자, 마감·삭제, 통계  | vote_events, vote_participants, vote_states, vote_history |
 | `notices`            | 규칙, 가격표, 보스 통제               | notice_rules, price_guides, price_items, boss_controls    |
@@ -302,9 +302,9 @@ modules/schedules/
 /api/v1/members/:id/password-reset
 /api/v1/members/:id
 /api/v1/bosses
-/api/v1/bosses/:id
-/api/v1/bosses/order
-/api/v1/bosses/reset
+/api/v1/bosses/:id            (409 BOSS_CATALOG_MANAGED)
+/api/v1/bosses/order          (409 BOSS_CATALOG_MANAGED)
+/api/v1/bosses/reset          (409 BOSS_CATALOG_MANAGED)
 /api/v1/schedules
 /api/v1/schedules/:id
 /api/v1/schedules/cut
@@ -390,19 +390,22 @@ modules/schedules/
 
 - 모든 활성 길드원은 같은 길드의 보스 정의, 현재 일정, 참여 대상·참여자·마감 상태를 조회할 수 있다.
 - 기존 웹 운영 방식과 동일하게 모든 활성 길드원은 일정 등록·컷·멍·개별 삭제를 수행할 수 있다.
-- 보스 정의 등록·삭제·정렬·초기화와 일정 전체 초기화, 참여 대상 변경은 `MASTER`와 `ADMIN`만 수행한다.
+- 일정 전체 초기화와 참여 대상 변경은 `MASTER`와 `ADMIN`만 수행한다.
+- 보스 목록은 서버가 관리한다. `bosses.constants.ts`의 `DEFAULT_BOSS_DEFINITIONS`가 유일한 기준이며 모든 길드가 같은 보스·쿨타임·고정 시각·요일·색상·순서를 받는다. 보스 등록·삭제·정렬·초기화 경로(`POST /api/v1/bosses`, `DELETE /api/v1/bosses/:id`, `PUT /api/v1/bosses/order`, `POST /api/v1/bosses/reset`, legacy `POST`·`DELETE /api/custom-bosses`, `POST /api/custom-bosses/reorder`, `POST /api/admin/reset-bosses`)는 구버전 클라이언트를 위해 남겨 두되 역할과 body에 관계없이 인증 후 `409 BOSS_CATALOG_MANAGED`("보스 목록은 서버에서 관리합니다.")를 v1·legacy 공통 오류 형식으로 반환한다. 부주 세션은 기존 allowlist에 따라 그보다 먼저 `403`을 받는다.
 - 역할은 JWT claim만 신뢰하지 않고 요청 시점의 DB 사용자 역할과 활성 상태를 다시 확인한다.
-- 기본 보스 정의는 길드별 최초 접근 시 한 번만 생성하며 이후 사용자가 전부 삭제해도 자동 재생성하지 않는다.
+- 길드별 `boss_definitions` row는 일정이 ID로 참조하므로 유지하고, 서버가 기준 목록과 동기화한다. 기준 목록의 해시(`BOSS_CATALOG_VERSION`)와 길드별 마지막 동기화 버전이 다를 때만 동기화하며, 서버 시작 시 전체 길드를, 보스 정의를 읽는 요청마다 해당 길드의 버전을 확인한다.
+- 카탈로그 `4dcb50fa455ef3f4`는 침공·본섭 니플하임의 헤이드와 이미르 사이에 프레이(60시간)를 포함하고, 매주 월요일 21:30:00(Asia/Seoul)에 열리는 공통 고정 일정 `길드 쟁탈전`을 포함한다. 기존 프레이는 같은 키의 보스 정의 ID를 유지하고 쿨타임을 60시간으로 맞춘다.
+- 동기화는 `(type, region, boss)`(고정 일정은 시각까지 포함)로 기존 row를 찾고 가장 작은 ID를 유지한다. 쿨타임·시각·요일·색상·순서를 서버 값으로 갱신하고, 없는 보스는 추가한다. 목록에 없는 정의의 현재 일정은 cascade로 삭제된다. 같은 키의 중복 정의에 연결된 현재 일정 중 가장 최근 등록한 일정(`created_at DESC, id DESC`)은 필요하면 보존 정의로 옮겨 일정 ID와 등록 정보를 유지하고, 나머지 현재 일정과 중복 정의는 삭제한다. `schedule_history`, 투표, 참여 대상은 유지한다.
 - 일정 일괄 등록은 같은 보스 정의의 현재 일정을 교체하고 동일 요청 재시도 시 현재 일정과 이력이 중복되지 않는다.
 - 고정 일정은 Flutter가 보스 정의와 서버 시각으로 생성하므로 `boss_schedules`에 저장하지 않는다.
 - 컷은 서버 현재 시각에 서버 보스 정의의 쿨타임을 더하고, 멍은 요청 시각이 DB의 현재 일정과 일치할 때만 그 시각에 쿨타임을 더한다.
 - 일정 occurrence 스냅샷과 해당 투표 이벤트는 `schedule_history`에 보존한다. 일정 시간 변경은 기존 occurrence의 `voteKey`, 참여자, 마감 상태를 이동하거나 숨기지 않고 새 출현 시각에 별도 occurrence를 만든다. 같은 시각 재등록은 기존 occurrence를 재사용하며 컷·멍도 이전 투표를 유지한다.
-- 개별 일정 삭제·전체 초기화는 `boss_schedules`의 현재 일정 row만 삭제한다. `schedule_history`, voteKey, 참여자, 투표 상태는 유지하므로 목록·통계·참여율에서 계속 조회할 수 있다. 보스 정의 초기화도 이력과 참여 대상 설정을 삭제하지 않는다.
-- `participation_targets`는 보스 정의 ID가 아니라 `(guild_id, type, region, boss)` 식별 키로 저장한다. API는 현재 보스 정의 ID를 계속 반환하며 보스 정의 초기화 후에도 같은 식별 키에 대응하는 투표 대상을 조회한다.
+- 개별 일정 삭제·전체 초기화는 `boss_schedules`의 현재 일정 row만 삭제한다. `schedule_history`, voteKey, 참여자, 투표 상태는 유지하므로 목록·통계·참여율에서 계속 조회할 수 있다. 보스 목록 동기화도 이력과 참여 대상 설정을 삭제하지 않는다.
+- `participation_targets`는 보스 정의 ID가 아니라 `(guild_id, type, region, boss)` 식별 키로 저장한다. API는 현재 보스 정의 ID를 계속 반환하며 보스 목록 동기화로 정의가 다시 만들어져도 같은 식별 키에 대응하는 투표 대상을 조회한다.
 - 일정 row·투표 상태·참여자와 감사 기록 변경은 하나의 동기 transaction으로 반영한다. 일정 감사 로그는 일정 삭제·초기화를 기록하고, 투표 직접 삭제 감사 로그는 선택한 정확한 voteKey를 기록한다.
 - 참여 토글은 참여 대상으로 지정된 실제 일정 occurrence만 허용하고 `(guild_id, vote_key, user_id, character_type)`로 중복을 방지한다.
 - 일정과 보스 정의·참여 데이터는 모두 현재 `guildId`로 격리하며 전체 초기화도 다른 길드에 영향을 주지 않는다.
-- 보스·일정 mutation은 각각 `boss_audit_logs`, `schedule_audit_logs`에 기록한다.
+- 일정 mutation은 `schedule_audit_logs`에 기록한다. 보스 목록 동기화 결과(추가·변경·삭제 건수, 버전, 시각)는 `boss_catalog_sync_state`에 길드별로 남긴다. `boss_audit_logs`는 기존 기록 보존용이며 새 기록은 쌓이지 않는다.
 - Flutter의 기존 `/api/schedules`, `/api/custom-bosses`, `/api/participation-*`, `/api/participants` 경로는 compatibility route로 제공한다.
 
 FCM 푸시 API와 보스 일정 알림은 다음 정책을 사용한다.
@@ -671,8 +674,9 @@ schedule_history / vote_history
 
 ### 9.9 보스 정의·일정 데이터
 
-- `boss_definitions`는 길드별 보스 유형·지역·이름·쿨타임·고정 시각과 표시 순서를 저장한다.
-- `boss_definition_seed_state`는 길드별 기본 보스 생성 여부를 저장해 빈 목록의 의도치 않은 재시드를 방지한다.
+- `boss_definitions`는 서버 기준 목록을 길드별로 복제한 보스 유형·지역·이름·쿨타임·고정 시각과 표시 순서를 저장한다. 길드가 직접 수정하지 않는다.
+- `boss_catalog_sync_state`는 길드별 마지막 동기화 버전과 그때의 추가·변경·삭제 건수를 저장한다.
+- `boss_definition_seed_state`는 이전 기본 보스 생성 표시로, 동기화 시 함께 채워 두지만 동기화 판단에는 쓰지 않는다.
 - `boss_schedules`는 보스 정의별 현재 일정 하나만 유지하고 보스 정의 삭제 시 cascade 삭제한다.
 - `schedule_history`는 일정 occurrence와 투표 이벤트 스냅샷을 보존하며 현재 일정이나 보스 정의 삭제와 cascade되지 않는다. 기존 `vote_hidden` 값은 migration에서 해제하며 일정 삭제·교체 경로에서 더는 변경하지 않는다.
 - `participation_targets`는 `(guild_id, type, region, boss)`의 안정적인 보스 키를 저장하며 보스 정의 ID를 외래키로 참조하지 않는다. API 입력의 정의 ID는 service가 현재 길드 정의인지 검증하고 repository에서 안정 키로 저장한다. `boss_participants`, `participation_states`도 모두 guild ID와 정확한 voteKey로 범위를 제한한다.
@@ -698,6 +702,7 @@ infrastructure/db/migrations/
 
 - migration 파일은 한 번 적용되면 수정하지 않는다.
 - 적용 순서는 migration table로 기록한다.
+- 시작 시 SQLite 쓰기 잠금을 얻고 적용 이력을 읽은 뒤, 미적용 migration을 순서대로 한 트랜잭션에서 처리한다. 보스 목록은 031과 032 적용 후 API가 시작할 때 전체 길드를 한 트랜잭션으로 동기화한다. 요청에서 개별 길드 동기화가 필요할 때도 쓰기 잠금을 얻고 버전을 다시 확인한다.
 - 데이터 변환이 필요한 migration은 backup과 rollback 방법을 문서에 기록한다.
 - 운영 DB에서 수동 SQL을 실행한 경우 반드시 다음 migration에 반영한다.
 
@@ -928,6 +933,7 @@ Flutter 이미지 선택
 | 2026-10-07 | 기존 MEMBER 간 부주 위임 추가 | 별도 계정 없이 회원 간 위임 세션을 발급하되, 대상 회원 권한을 승계하지 않고 실제 행위자와 대상 캐릭터를 분리 기록함 |
 | 2026-10-07 | 회원 부주 대상 캐릭터 조회 API 추가 | 활성 위임 대상과 해당 회원의 캐릭터만 조회하고 기존 세션 발급 API로 캐릭터 전환을 지원함 |
 | 2026-10-08 | 부주 계정 삭제 API 추가 | 활성 상태 변경 API를 제거하고 감사 가능한 계정 삭제와 기존 세션 무효화를 적용함 |
+| 2026-12-07 | 보스 목록 서버 고정 전환 | 보스는 모든 게임 서버에서 같으므로 길드별 추가·삭제·정렬·초기화를 막고, 서버 기준 목록 버전으로 모든 길드의 보스 정의를 ID를 유지한 채 동기화함 |
 
 | 2026-10-08 | 부주 가입 코드 등록 추가 | 길드장이 발급한 DEPUTY 전용 가입 코드로 별도 부주 principal 계정을 직접 등록하도록 함 |
 

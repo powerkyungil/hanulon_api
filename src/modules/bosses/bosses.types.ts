@@ -20,18 +20,15 @@ export interface BossDefinition {
   sortOrder: number;
 }
 
-export interface BossDefinitionInput {
-  type: string;
-  region: string;
-  boss: string;
-  cooldownHours: number;
-  timeText: string | null;
-  days: string | null;
-  color: string | null;
-}
-
 export interface BossKey {
   type: string;
   region: string;
   boss: string;
+}
+
+export interface BossCatalogSyncResult {
+  guildId: number;
+  addedCount: number;
+  updatedCount: number;
+  deletedCount: number;
 }

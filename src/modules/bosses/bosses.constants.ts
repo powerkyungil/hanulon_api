@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 export interface DefaultBossDefinition {
   type: string;
   region: string;
@@ -47,6 +49,11 @@ const cooldowns: Record<string, number> = {
   헤이드: 60,
   호드: 60,
   히로킨: 60,
+  프레이: 60,
+  엘디르: 60,
+  안나르엘디르: 60,
+  스쿨드: 60,
+  스카디: 60,
   수르트: 72,
   오딘: 72,
   최하층스네르: 72,
@@ -54,6 +61,7 @@ const cooldowns: Record<string, number> = {
   티르: 72,
   미미르: 72,
   이미르: 120,
+  에기르: 120,
 };
 
 const regionalBosses: Array<{ type: string; regions: Array<[string, string[]]> }> = [
@@ -96,7 +104,8 @@ const regionalBosses: Array<{ type: string; regions: Array<[string, string[]]> }
         ['신마라', '메기르', '헤르가름', '탕그리스니르', '엘드룬', '우로보로스', '수르트'],
       ],
       ['아스가르드', ['발리', '노트', '샤무크', '스칼드메르', '그로아', '미미르']],
-      ['니플하임', ['히로킨', '호드', '헤이드', '이미르']],
+      ['니플하임', ['히로킨', '호드', '헤이드', '프레이', '이미르']],
+      ['바나하임', ['엘디르', '안나르엘디르', '스쿨드', '스카디', '에기르']],
     ] as Array<[string, string[]]>,
   })),
 ];
@@ -110,6 +119,7 @@ const fixedEvents: Array<[string, string, string]> = [
   ['성채보스', '21:30:00', '화,목'],
   ['무스펠 닻', '22:30:00', '수'],
   ['지옥성채보스', '22:30:00', '목'],
+  ['길드 쟁탈전', '21:30:00', '월'],
 ];
 
 export const DEFAULT_BOSS_DEFINITIONS: DefaultBossDefinition[] = [
@@ -136,3 +146,10 @@ export const DEFAULT_BOSS_DEFINITIONS: DefaultBossDefinition[] = [
     color: null,
   })),
 ];
+
+// Changes whenever the server-managed catalog changes, so every guild is
+// re-synchronized exactly once per catalog revision.
+export const BOSS_CATALOG_VERSION = createHash('sha256')
+  .update(JSON.stringify(DEFAULT_BOSS_DEFINITIONS))
+  .digest('hex')
+  .slice(0, 16);
