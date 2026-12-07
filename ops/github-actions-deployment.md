@@ -4,7 +4,7 @@
 
 ## AWS와 GitHub 설정
 
-AWS 서울 리전의 EC2 Instance Connect Endpoint를 경유한다. AWS IAM은 GitHub OIDC의 `repo:powerkyungil/hanulon_api:environment:production` 클레임을 가진 실행에만 임시 권한을 주며, 대상 인스턴스 한 대와 `hanulon-deploy` 계정의 SSH 연결만 허용한다. 엔드포인트 보안 그룹은 대상 보안 그룹으로 보내는 TCP 22만 허용한다.
+AWS 서울 리전의 EC2 Instance Connect Endpoint를 경유한다. AWS IAM은 GitHub OIDC의 `repo:powerkyungil@92499273/hanulon_api@1332520718:environment:production` 클레임을 가진 실행에만 임시 권한을 주며, 대상 인스턴스 한 대와 `hanulon-deploy` 계정의 SSH 연결만 허용한다. 엔드포인트 보안 그룹은 대상 보안 그룹으로 보내는 TCP 22만 허용한다.
 
 GitHub 저장소 **Settings → Environments → production**에서 배포 브랜치를 `main`으로 지정하고, 환경 변수 `DEPLOY_TARGET`에 다음 키를 가진 JSON을 등록한다.
 
