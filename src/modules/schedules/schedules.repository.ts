@@ -3,11 +3,15 @@ import type Database from 'better-sqlite3';
 import { withTransaction } from '../../infrastructure/db/transaction';
 import { requireCharacterIdentity } from '../../shared/character-identity';
 import type { UserRole } from '../auth/auth.types';
-import type {
-  BossSchedule,
-  ResolvedScheduleInput,
-  ScheduleActor,
-  VoteOccurrence,
+import {
+  GUILD_DUNGEON_KEY,
+  type BossSchedule,
+  type GuildDungeonInput,
+  type GuildDungeonPeriod,
+  type GuildDungeonSchedule,
+  type ResolvedScheduleInput,
+  type ScheduleActor,
+  type VoteOccurrence,
 } from './schedules.types';
 
 interface ActorRow {
@@ -55,6 +59,120 @@ export class SchedulesRepository {
       nickname: row.nickname,
       isActive: row.is_active === 1,
     };
+  }
+
+  public findGuildDungeon(guildId: number): GuildDungeonSchedule | null {
+    const row = this.db
+      .prepare(
+        `
+      SELECT d.id, r.day_of_week AS dayOfWeek, r.time_text AS timeText,
+             r.effective_at AS effectiveAt
+      FROM boss_definitions AS d
+      JOIN guild_dungeon_schedule_revisions AS r ON r.boss_definition_id = d.id
+      WHERE d.guild_id = ? AND d.type = ? AND d.region = ? AND d.boss = ?
+      ORDER BY r.effective_at DESC
+      LIMIT 1
+    `,
+      )
+      .get(guildId, GUILD_DUNGEON_KEY.type, GUILD_DUNGEON_KEY.region, GUILD_DUNGEON_KEY.boss) as
+      GuildDungeonSchedule | undefined;
+    return row ?? null;
+  }
+
+  public saveGuildDungeon(actor: ScheduleActor, input: GuildDungeonInput): GuildDungeonSchedule {
+    return this.db
+      .transaction(() => {
+        const current = this.findGuildDungeon(actor.guildId);
+        if (current?.dayOfWeek === input.dayOfWeek && current.timeText === input.timeText) {
+          return current;
+        }
+
+        const id =
+          current?.id ??
+          Number(
+            this.db
+              .prepare(
+                `
+        INSERT INTO boss_definitions (guild_id, type, region, boss, sort_order)
+        VALUES (?, ?, ?, ?, 2147483647)
+      `,
+              )
+              .run(
+                actor.guildId,
+                GUILD_DUNGEON_KEY.type,
+                GUILD_DUNGEON_KEY.region,
+                GUILD_DUNGEON_KEY.boss,
+              ).lastInsertRowid,
+          );
+        const effectiveAt = Math.max(Date.now() + 1, current?.effectiveAt ?? 0);
+        this.db
+          .prepare(
+            `
+        INSERT INTO guild_dungeon_schedule_revisions
+          (boss_definition_id, effective_at, day_of_week, time_text, updated_by)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(boss_definition_id, effective_at) DO UPDATE SET
+          day_of_week = excluded.day_of_week, time_text = excluded.time_text,
+          updated_by = excluded.updated_by
+      `,
+          )
+          .run(id, effectiveAt, input.dayOfWeek, input.timeText, actor.id);
+        return { id, ...input, effectiveAt };
+      })
+      .immediate();
+  }
+
+  public findGuildDungeonPeriods(
+    guildId: number,
+    startMs: number,
+    endMs: number,
+  ): GuildDungeonPeriod[] {
+    return this.db
+      .prepare(
+        `
+      SELECT time_text AS timeText, days, effective_at AS effectiveAt,
+             effective_until AS effectiveUntil
+      FROM boss_definition_periods
+      WHERE guild_id = ? AND type = ? AND region = ? AND boss = ?
+        AND effective_at <= ? AND (effective_until IS NULL OR effective_until > ?)
+    `,
+      )
+      .all(
+        guildId,
+        GUILD_DUNGEON_KEY.type,
+        GUILD_DUNGEON_KEY.region,
+        GUILD_DUNGEON_KEY.boss,
+        endMs,
+        startMs,
+      ) as GuildDungeonPeriod[];
+  }
+
+  public findRecordedGuildDungeonVoteTimes(
+    guildId: number,
+    startMs: number,
+    endMs: number,
+  ): Set<number> {
+    const prefix = [
+      GUILD_DUNGEON_KEY.type,
+      GUILD_DUNGEON_KEY.region,
+      GUILD_DUNGEON_KEY.boss,
+      '',
+    ].join('|');
+    const rows = this.db
+      .prepare(
+        `
+      SELECT spawn_time FROM boss_participants
+      WHERE guild_id = @guildId AND spawn_time BETWEEN @startMs AND @endMs
+        AND vote_key = @prefix || spawn_time
+      UNION
+      SELECT spawn_time FROM participation_states
+      WHERE guild_id = @guildId AND spawn_time BETWEEN @startMs AND @endMs
+        AND vote_key = @prefix || spawn_time
+    `,
+      )
+      .pluck()
+      .all({ guildId, startMs, endMs, prefix }) as number[];
+    return new Set(rows);
   }
 
   public findAll(guildId: number): BossSchedule[] {

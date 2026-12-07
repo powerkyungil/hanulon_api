@@ -13,6 +13,7 @@ const v1BossSchema = Type.Object({
   timeText: Type.Union([Type.String(), Type.Null()]),
   days: Type.Array(Type.String()),
   color: colorSchema,
+  effectiveAt: Type.Optional(Type.Integer({ minimum: 0 })),
   sortOrder: Type.Integer({ minimum: 0 }),
 });
 
@@ -25,6 +26,7 @@ const legacyBossSchema = Type.Object({
   timeStr: Type.Union([Type.String(), Type.Null()]),
   days: Type.Union([Type.String(), Type.Null()]),
   color: colorSchema,
+  effectiveAt: Type.Optional(Type.Integer({ minimum: 0 })),
   sort_order: Type.Integer({ minimum: 0 }),
 });
 

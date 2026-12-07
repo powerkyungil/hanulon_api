@@ -189,7 +189,7 @@ modules/schedules/
 | `guild`              | 길드명, 운영 정책, 서버 시간          | guild_settings                                            |
 | `members`            | 길드원 목록, 역할, 프로필             | users, characters                                         |
 | `bosses`             | 서버 고정 보스 목록, 길드별 동기화    | boss_definitions, boss_catalog_sync_state                 |
-| `schedules`          | 현재 일정, 컷·멍, 일정 입력           | boss_schedules, schedule_history                          |
+| `schedules`          | 현재 일정, 컷·멍, 길드별 길던 설정   | boss_schedules, schedule_history, guild_dungeon_schedule_revisions |
 | `boss-votes`         | 투표 이벤트, 참여자, 마감·삭제, 통계  | vote_events, vote_participants, vote_states, vote_history |
 | `notices`            | 규칙, 가격표, 보스 통제               | notice_rules, price_guides, price_items, boss_controls    |
 | `support`            | 손지원 요청·신청·매칭                 | support_requests, support_applications                    |
@@ -297,6 +297,7 @@ modules/schedules/
 /api/v1/member-delegations/session
 /api/v1/guild/settings
 /api/v1/guild/master
+/api/v1/guild/fixed-schedules/guild-dungeon
 /api/v1/members
 /api/v1/members/:id/role
 /api/v1/members/:id/password-reset
@@ -391,13 +392,14 @@ modules/schedules/
 - 모든 활성 길드원은 같은 길드의 보스 정의, 현재 일정, 참여 대상·참여자·마감 상태를 조회할 수 있다.
 - 기존 웹 운영 방식과 동일하게 모든 활성 길드원은 일정 등록·컷·멍·개별 삭제를 수행할 수 있다.
 - 일정 전체 초기화와 참여 대상 변경은 `MASTER`와 `ADMIN`만 수행한다.
-- 보스 목록은 서버가 관리한다. `bosses.constants.ts`의 `DEFAULT_BOSS_DEFINITIONS`가 유일한 기준이며 모든 길드가 같은 보스·쿨타임·고정 시각·요일·색상·순서를 받는다. 보스 등록·삭제·정렬·초기화 경로(`POST /api/v1/bosses`, `DELETE /api/v1/bosses/:id`, `PUT /api/v1/bosses/order`, `POST /api/v1/bosses/reset`, legacy `POST`·`DELETE /api/custom-bosses`, `POST /api/custom-bosses/reorder`, `POST /api/admin/reset-bosses`)는 구버전 클라이언트를 위해 남겨 두되 역할과 body에 관계없이 인증 후 `409 BOSS_CATALOG_MANAGED`("보스 목록은 서버에서 관리합니다.")를 v1·legacy 공통 오류 형식으로 반환한다. 부주 세션은 기존 allowlist에 따라 그보다 먼저 `403`을 받는다.
+- 보스 목록은 서버가 관리한다. `bosses.constants.ts`의 `DEFAULT_BOSS_DEFINITIONS`가 공통 목록의 기준이며 모든 길드가 같은 공통 보스·쿨타임·고정 시각·요일·색상·순서를 받는다. 보스 등록·삭제·정렬·초기화 경로(`POST /api/v1/bosses`, `DELETE /api/v1/bosses/:id`, `PUT /api/v1/bosses/order`, `POST /api/v1/bosses/reset`, legacy `POST`·`DELETE /api/custom-bosses`, `POST /api/custom-bosses/reorder`, `POST /api/admin/reset-bosses`)는 구버전 클라이언트를 위해 남겨 두되 역할과 body에 관계없이 인증 후 `409 BOSS_CATALOG_MANAGED`("보스 목록은 서버에서 관리합니다.")를 v1·legacy 공통 오류 형식으로 반환한다. 부주 세션은 기존 allowlist에 따라 그보다 먼저 `403`을 받는다.
 - 역할은 JWT claim만 신뢰하지 않고 요청 시점의 DB 사용자 역할과 활성 상태를 다시 확인한다.
 - 길드별 `boss_definitions` row는 일정이 ID로 참조하므로 유지하고, 서버가 기준 목록과 동기화한다. 기준 목록의 해시(`BOSS_CATALOG_VERSION`)와 길드별 마지막 동기화 버전이 다를 때만 동기화하며, 서버 시작 시 전체 길드를, 보스 정의를 읽는 요청마다 해당 길드의 버전을 확인한다.
 - 카탈로그 `4dcb50fa455ef3f4`는 침공·본섭 니플하임의 헤이드와 이미르 사이에 프레이(60시간)를 포함하고, 매주 월요일 21:30:00(Asia/Seoul)에 열리는 공통 고정 일정 `길드 쟁탈전`을 포함한다. 기존 프레이는 같은 키의 보스 정의 ID를 유지하고 쿨타임을 60시간으로 맞춘다.
 - 동기화는 `(type, region, boss)`(고정 일정은 시각까지 포함)로 기존 row를 찾고 가장 작은 ID를 유지한다. 쿨타임·시각·요일·색상·순서를 서버 값으로 갱신하고, 없는 보스는 추가한다. 목록에 없는 정의의 현재 일정은 cascade로 삭제된다. 같은 키의 중복 정의에 연결된 현재 일정 중 가장 최근 등록한 일정(`created_at DESC, id DESC`)은 필요하면 보존 정의로 옮겨 일정 ID와 등록 정보를 유지하고, 나머지 현재 일정과 중복 정의는 삭제한다. `schedule_history`, 투표, 참여 대상은 유지한다.
 - 일정 일괄 등록은 같은 보스 정의의 현재 일정을 교체하고 동일 요청 재시도 시 현재 일정과 이력이 중복되지 않는다.
-- 고정 일정은 Flutter가 보스 정의와 서버 시각으로 생성하므로 `boss_schedules`에 저장하지 않는다.
+- Web·Flutter는 보스 정의와 서버 시각으로 고정 회차를 생성한다. `GET /api/v1/bosses`와 `GET /api/custom-bosses`는 설정된 길드에만 `고정|공통|길던` 정의를 추가한다. 해당 정의의 `effectiveAt`은 현재 설정 적용 시작 epoch milliseconds다. 클라이언트는 이 값보다 이른 회차를 현재 규칙으로 생성하지 않는다. 고정 일정은 `boss_schedules`에 저장하지 않는다.
+- 길던의 요일·시각을 변경하면 저장 시각을 지난 첫 해당 요일·시각부터 새 규칙으로 출현한다. 이미 지난 회차는 당시 규칙으로 투표 키를 복원한다. 설정 변경은 참여 대상이나 기존 투표·참여를 수정하지 않는다. 참여 대상으로 지정된 길던은 투표와 통계에 포함되며, 이후 참여 대상에서 빠져도 참여 또는 상태 기록이 있는 과거 회차는 유지한다. 과거 길던의 마감된 투표도 통계에 포함하며, 명시적으로 삭제된 투표에는 기존 삭제 정책을 적용한다.
 - 컷은 서버 현재 시각에 서버 보스 정의의 쿨타임을 더하고, 멍은 요청 시각이 DB의 현재 일정과 일치할 때만 그 시각에 쿨타임을 더한다.
 - 일정 occurrence 스냅샷과 해당 투표 이벤트는 `schedule_history`에 보존한다. 일정 시간 변경은 기존 occurrence의 `voteKey`, 참여자, 마감 상태를 이동하거나 숨기지 않고 새 출현 시각에 별도 occurrence를 만든다. 같은 시각 재등록은 기존 occurrence를 재사용하며 컷·멍도 이전 투표를 유지한다.
 - 개별 일정 삭제·전체 초기화는 `boss_schedules`의 현재 일정 row만 삭제한다. `schedule_history`, voteKey, 참여자, 투표 상태는 유지하므로 목록·통계·참여율에서 계속 조회할 수 있다. 보스 목록 동기화도 이력과 참여 대상 설정을 삭제하지 않는다.
@@ -407,6 +409,15 @@ modules/schedules/
 - 일정과 보스 정의·참여 데이터는 모두 현재 `guildId`로 격리하며 전체 초기화도 다른 길드에 영향을 주지 않는다.
 - 일정 mutation은 `schedule_audit_logs`에 기록한다. 보스 목록 동기화 결과(추가·변경·삭제 건수, 버전, 시각)는 `boss_catalog_sync_state`에 길드별로 남긴다. `boss_audit_logs`는 기존 기록 보존용이며 새 기록은 쌓이지 않는다.
 - Flutter의 기존 `/api/schedules`, `/api/custom-bosses`, `/api/participation-*`, `/api/participants` 경로는 compatibility route로 제공한다.
+
+길던 설정 API는 `/api/v1/guild/fixed-schedules/guild-dungeon`을 사용한다.
+
+| 메서드 | 권한 | 계약 |
+| --- | --- | --- |
+| `GET` | 활성 길드원 | `200`과 현재 설정을 반환한다. 미설정이면 `{"data":null}`을 반환한다. |
+| `PUT` | 활성 `MASTER`, `ADMIN` | `{"dayOfWeek":1,"timeText":"21:30:00"}`으로 최초 설정하거나 수정한다. `200`과 저장된 설정을 반환한다. 동일 요청을 다시 보내면 기존 설정과 적용 시각을 반환한다. |
+
+요일은 월요일 1부터 일요일 7까지이고, 시각은 한국 시각의 `HH:mm:ss`다. 응답 예시는 `{"data":{"id":105,"dayOfWeek":1,"timeText":"21:30:00","effectiveAt":1796641200001}}`이다. 길드는 인증 세션에서 확인한다. 미인증·비활성 계정은 `401 UNAUTHORIZED`, 관리 권한이 없는 길드원의 PUT은 `403 FORBIDDEN`, 부주 제한 세션은 `403 DEPUTY_FEATURE_FORBIDDEN`, 입력 오류는 `400 VALIDATION_ERROR`다. 확정된 운영 흐름은 최초 설정과 수정으로 구성되므로 해제 API는 제공하지 않는다.
 
 FCM 푸시 API와 보스 일정 알림은 다음 정책을 사용한다.
 
@@ -674,7 +685,9 @@ schedule_history / vote_history
 
 ### 9.9 보스 정의·일정 데이터
 
-- `boss_definitions`는 서버 기준 목록을 길드별로 복제한 보스 유형·지역·이름·쿨타임·고정 시각과 표시 순서를 저장한다. 길드가 직접 수정하지 않는다.
+- `boss_definitions`는 서버 기준 목록과 길던의 고정 식별 행을 저장한다. 길던의 요일·시각과 적용 시작 시각은 033이 추가하는 `guild_dungeon_schedule_revisions`에만 저장하며, 첫 설정에서 식별 행과 첫 버전을 함께 생성한다. 카탈로그 동기화는 설정 이력에 연결된 식별 행을 제외한다.
+- `boss_definition_periods` 뷰는 공통 카탈로그와 길던의 설정 이력을 함께 읽는다. 조회는 최신 설정을 반환하며, 투표와 FCM은 출현 시각이 해당 설정 적용 구간에 들어가는 회차를 생성한다. 설정 이력은 길드 삭제 시 식별 행과 함께 삭제된다.
+- 033은 빈 설정 이력 테이블과 조회용 뷰를 추가한다. 기존 일정·투표·카탈로그 데이터를 다시 쓰거나 기존 길드에 길던 설정을 채우지 않는다.
 - `boss_catalog_sync_state`는 길드별 마지막 동기화 버전과 그때의 추가·변경·삭제 건수를 저장한다.
 - `boss_definition_seed_state`는 이전 기본 보스 생성 표시로, 동기화 시 함께 채워 두지만 동기화 판단에는 쓰지 않는다.
 - `boss_schedules`는 보스 정의별 현재 일정 하나만 유지하고 보스 정의 삭제 시 cascade 삭제한다.

@@ -39,6 +39,8 @@ interface CandidateRow {
 interface FixedCandidateRow extends CandidateRow {
   time_text: string;
   days: string;
+  effective_at: number | null;
+  effective_until: number | null;
 }
 
 const SEOUL_OFFSET_MS = 9 * 60 * 60 * 1000;
@@ -162,19 +164,23 @@ export class PushNotificationsRepository {
             0 AS spawn_time,
             bd.time_text,
             bd.days,
+            bd.effective_at,
+            bd.effective_until,
             u.id AS user_id,
             pdt.id AS device_token_id,
             COALESCE(pdt.device_id, 'token:' || pdt.id) AS device_key,
             pdt.token
-          FROM boss_definitions AS bd
+          FROM boss_definition_periods AS bd
           JOIN users AS u ON u.guild_id = bd.guild_id AND u.is_active = 1
           JOIN push_device_tokens AS pdt
             ON pdt.user_id = u.id AND pdt.guild_id = u.guild_id
           WHERE bd.type = '고정' AND bd.time_text IS NOT NULL AND bd.days IS NOT NULL
+            AND (bd.effective_at IS NULL OR bd.effective_at <= ?)
+            AND (bd.effective_until IS NULL OR bd.effective_until > ?)
           ORDER BY bd.guild_id ASC, bd.id ASC, u.id ASC, pdt.id ASC
         `,
       )
-      .all() as FixedCandidateRow[];
+      .all(spawnEnd, spawnStart) as FixedCandidateRow[];
     const firstSeoul = new Date(spawnStart + SEOUL_OFFSET_MS);
     const lastSeoul = new Date(spawnEnd + SEOUL_OFFSET_MS);
     const firstDay = Date.UTC(
@@ -215,7 +221,13 @@ export class PushNotificationsRepository {
           minute,
           second,
         );
-        if (spawnTime < spawnStart || spawnTime > spawnEnd) continue;
+        if (
+          spawnTime < spawnStart ||
+          spawnTime > spawnEnd ||
+          (row.effective_at !== null && spawnTime < row.effective_at) ||
+          (row.effective_until !== null && spawnTime >= row.effective_until)
+        )
+          continue;
         candidates.push(this.mapCandidate({ ...row, spawn_time: spawnTime }, leadSeconds));
       }
     }

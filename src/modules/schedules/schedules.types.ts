@@ -46,3 +46,27 @@ export interface VoteOccurrence {
   isFixed: boolean;
   isHistory: boolean;
 }
+
+export const GUILD_DUNGEON_KEY = { type: '고정', region: '공통', boss: '길던' } as const;
+
+export const isGuildDungeon = (key: { type: string; region: string; boss: string }): boolean =>
+  key.type === GUILD_DUNGEON_KEY.type &&
+  key.region === GUILD_DUNGEON_KEY.region &&
+  key.boss === GUILD_DUNGEON_KEY.boss;
+
+export interface GuildDungeonInput {
+  dayOfWeek: number;
+  timeText: string;
+}
+
+export interface GuildDungeonSchedule extends GuildDungeonInput {
+  id: number;
+  effectiveAt: number;
+}
+
+export interface GuildDungeonPeriod {
+  timeText: string;
+  days: string;
+  effectiveAt: number;
+  effectiveUntil: number | null;
+}

@@ -85,7 +85,11 @@ it.each([
           )
           .pluck()
           .all(),
-      ).toEqual(['031_vanaheim_default_bosses', '032_boss_catalog_sync_state']);
+      ).toEqual([
+        '031_vanaheim_default_bosses',
+        '032_boss_catalog_sync_state',
+        '033_guild_dungeon_schedules',
+      ]);
       expect(
         db.prepare('SELECT COUNT(*) FROM boss_definitions WHERE guild_id = ?').pluck().get(guildId),
       ).toBe(DEFAULT_BOSS_DEFINITIONS.length);

@@ -1,13 +1,14 @@
 -- BOSS-03 배포 영향 확인. 운영 DB의 백업 사본에서 실행한다.
 -- sqlite3 "file:/path/odin-guild-backup.sqlite?mode=ro" < ops/sql/boss-catalog-sync-impact.sql
 -- main은 URI로 읽기 전용으로 열고, 보고서용 스키마와 테이블은 메모리에만 만든다.
--- 032 이전에는 빈 fallback 테이블을 읽는다. SQLite는 같은 이름의 main 테이블을 우선한다.
+-- 032·033 이전에는 해당 빈 fallback 테이블을 읽는다. SQLite는 같은 이름의 main 테이블을 우선한다.
 .bail on
 .headers on
 .mode column
 
 ATTACH DATABASE ':memory:' AS preview_fallback;
 CREATE TABLE preview_fallback.boss_catalog_sync_state (guild_id INTEGER, catalog_version TEXT);
+CREATE TABLE preview_fallback.guild_dungeon_schedule_revisions (boss_definition_id INTEGER);
 BEGIN;
 
 CREATE TEMP TABLE preview_release AS
@@ -165,6 +166,9 @@ existing AS (
            d.days, d.color, d.sort_order
     FROM main.boss_definitions AS d
     JOIN preview_guilds AS g ON g.id = d.guild_id
+    WHERE NOT EXISTS (
+        SELECT 1 FROM guild_dungeon_schedule_revisions AS r WHERE r.boss_definition_id = d.id
+    )
 ),
 invasion_anchor AS (
     SELECT p.guild_id, p.inserted_count,

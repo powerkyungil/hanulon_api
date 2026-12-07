@@ -86,7 +86,12 @@ export const legacyParticipationTargetsBodySchema = Type.Object(
   { additionalProperties: false },
 );
 export const v1ParticipationTargetsBodySchema = Type.Object(
-  { bossDefinitionIds: Type.Array(Type.Integer({ minimum: 1 }), { maxItems: 500, uniqueItems: true }) },
+  {
+    bossDefinitionIds: Type.Array(Type.Integer({ minimum: 1 }), {
+      maxItems: 500,
+      uniqueItems: true,
+    }),
+  },
   { additionalProperties: false },
 );
 
@@ -114,6 +119,25 @@ export const v1ToggleResponseSchema = Type.Object({
   data: Type.Object({ joined: Type.Boolean() }),
 });
 export const legacyToggleResponseSchema = Type.Object({ joined: Type.Boolean() });
+export const guildDungeonBodySchema = Type.Object(
+  {
+    dayOfWeek: Type.Integer({ minimum: 1, maximum: 7 }),
+    timeText: Type.String({
+      minLength: 8,
+      maxLength: 8,
+      pattern: '^(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$',
+    }),
+  },
+  { additionalProperties: false },
+);
+const guildDungeonSchema = Type.Composite([
+  guildDungeonBodySchema,
+  Type.Object({ id: Type.Integer({ minimum: 1 }), effectiveAt: spawnTimeSchema }),
+]);
+export const guildDungeonResponseSchema = Type.Object({
+  data: Type.Union([guildDungeonSchema, Type.Null()]),
+});
+
 export const noContentResponseSchema = Type.Null();
 
 export type ScheduleInputBody = Static<typeof scheduleInputSchema>;
@@ -126,3 +150,5 @@ export type ParticipantParams = Static<typeof participantParamsSchema>;
 export type ParticipationToggleBody = Static<typeof participationToggleBodySchema>;
 export type LegacyParticipationTargetsBody = Static<typeof legacyParticipationTargetsBodySchema>;
 export type V1ParticipationTargetsBody = Static<typeof v1ParticipationTargetsBodySchema>;
+
+export type GuildDungeonBody = Static<typeof guildDungeonBodySchema>;
