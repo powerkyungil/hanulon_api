@@ -34,6 +34,7 @@ const toV1Boss = (definition: BossDefinition) => ({
   timeText: definition.timeText,
   days: definition.days?.split(',').filter(Boolean) ?? [],
   color: definition.color,
+  effectiveAt: definition.effectiveAt,
   sortOrder: definition.sortOrder,
 });
 
@@ -46,6 +47,7 @@ const toLegacyBoss = (definition: BossDefinition) => ({
   timeStr: definition.timeText,
   days: definition.days,
   color: definition.color,
+  effectiveAt: definition.effectiveAt,
   sort_order: definition.sortOrder,
 });
 

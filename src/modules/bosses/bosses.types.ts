@@ -18,6 +18,7 @@ export interface BossDefinition {
   days: string | null;
   color: string | null;
   sortOrder: number;
+  effectiveAt?: number;
 }
 
 export interface BossKey {

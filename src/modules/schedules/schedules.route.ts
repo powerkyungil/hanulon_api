@@ -8,6 +8,9 @@ import { BossesRepository } from '../bosses/bosses.repository';
 import { BossesService } from '../bosses/bosses.service';
 import { SchedulesRepository } from './schedules.repository';
 import {
+  guildDungeonBodySchema,
+  guildDungeonResponseSchema,
+  type GuildDungeonBody,
   legacyNextSpawnResponseSchema,
   legacyScheduleListBodySchema,
   legacyScheduleListResponseSchema,
@@ -90,6 +93,27 @@ export const registerScheduleRoutes = async (
     new SchedulesRepository(app.db),
     new BossesService(new BossesRepository(app.db)),
     retentionDays,
+  );
+
+  const guildDungeonUrl = `${API_PREFIX}/guild/fixed-schedules/guild-dungeon`;
+  app.get(
+    guildDungeonUrl,
+    { preHandler: app.authenticate, schema: { response: { 200: guildDungeonResponseSchema } } },
+    async (request) => {
+      const { userId, guildId } = identityFromRequest(request);
+      return success(service.getGuildDungeon(userId, guildId));
+    },
+  );
+  app.put<{ Body: GuildDungeonBody }>(
+    guildDungeonUrl,
+    {
+      preHandler: app.authenticate,
+      schema: { body: guildDungeonBodySchema, response: { 200: guildDungeonResponseSchema } },
+    },
+    async (request) => {
+      const { userId, guildId } = identityFromRequest(request);
+      return success(service.saveGuildDungeon(userId, guildId, request.body));
+    },
   );
 
   const registerRoutes = (

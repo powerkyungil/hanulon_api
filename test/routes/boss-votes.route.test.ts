@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../../src/app';
 import { DEFAULT_BOSS_DEFINITIONS } from '../../src/modules/bosses/bosses.constants';
 import { BossesRepository } from '../../src/modules/bosses/bosses.repository';
+import { PushNotificationsRepository } from '../../src/modules/push-notifications/push-notifications.repository';
 import { createTestConfig } from '../helpers/test-config';
 
 const openApps: Array<Awaited<ReturnType<typeof buildApp>>> = [];
@@ -841,5 +842,192 @@ describe('boss vote routes', () => {
     expect(
       app.db.prepare('SELECT 1 FROM manual_boss_votes WHERE id = ?').get(manualId),
     ).toBeUndefined();
+  }, 15_000);
+});
+
+describe('guild dungeon schedule', () => {
+  const url = '/api/v1/guild/fixed-schedules/guild-dungeon';
+  const mondayRule = { dayOfWeek: 1, timeText: '21:30:00' };
+  const wednesdayRule = { dayOfWeek: 3, timeText: '20:30:00' };
+
+  it('isolates guild rules, limits updates to managers, and exposes configured definitions', async () => {
+    const app = await createApp();
+    const owner = await createGuild(app, '길던 운영 길드', 'dungeonowner');
+    const admin = await joinGuild(app, owner.guildId, 'ADMIN', 'dungeonadmin');
+    const member = await joinGuild(app, owner.guildId, 'MEMBER', 'dungeonmember');
+    const other = await createGuild(app, '외부 길던 길드', 'dungeonother');
+    const get = (token: string) => app.inject({ method: 'GET', url, headers: auth(token) });
+    const put = (token: string, payload = mondayRule) =>
+      app.inject({ method: 'PUT', url, headers: auth(token), payload });
+    const list = (token: string) =>
+      app.inject({ method: 'GET', url: '/api/v1/bosses', headers: auth(token) });
+
+    expect((await app.inject({ method: 'GET', url })).statusCode).toBe(401);
+    expect((await get(member.token)).json()).toEqual({ data: null });
+    expect((await list(owner.token)).json().data).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ boss: '길던' })]),
+    );
+    const denied = await put(member.token);
+    expect(denied.statusCode).toBe(403);
+    expect(denied.json()).toMatchObject({ error: { code: 'FORBIDDEN' } });
+    const invalid = await put(owner.token, { dayOfWeek: 8, timeText: '24:30:00' });
+    expect(invalid.statusCode).toBe(400);
+    expect(invalid.json()).toMatchObject({ error: { code: 'VALIDATION_ERROR' } });
+
+    const response = await put(owner.token);
+    expect(response.statusCode).toBe(200);
+    const { data: created } = response.json<{ data: { id: number; effectiveAt: number } }>();
+    expect(created).toMatchObject({
+      ...mondayRule,
+      id: expect.any(Number),
+      effectiveAt: expect.any(Number),
+    });
+    expect((await put(admin.token)).json()).toEqual({ data: created });
+    expect((await get(member.token)).json()).toEqual({ data: created });
+    expect((await get(other.token)).json()).toEqual({ data: null });
+    expect((await list(other.token)).json().data).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ boss: '길던' })]),
+    );
+    const otherSave = await put(other.token, wednesdayRule);
+    expect(otherSave.statusCode).toBe(200);
+    expect(otherSave.json().data).toMatchObject(wednesdayRule);
+    expect(otherSave.json().data.id).not.toBe(created.id);
+    expect((await get(owner.token)).json()).toEqual({ data: created });
+
+    const updated = await put(admin.token, wednesdayRule);
+    expect(updated.statusCode).toBe(200);
+    expect(updated.json().data).toMatchObject({ id: created.id, ...wednesdayRule });
+    new BossesRepository(app.db).syncCatalog(
+      owner.guildId,
+      DEFAULT_BOSS_DEFINITIONS,
+      'test-revision',
+    );
+    expect((await list(member.token)).json().data).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: created.id,
+          type: '고정',
+          region: '공통',
+          boss: '길던',
+          timeText: '20:30:00',
+          days: ['수'],
+          effectiveAt: updated.json().data.effectiveAt,
+        }),
+      ]),
+    );
+  }, 15_000);
+
+  it('keeps the past vote and statistics when a new rule replaces future occurrences', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-07T20:00:00+09:00'));
+    const app = await createApp();
+    const owner = await createGuild(app, '길던 이력 길드', 'dungeonhistory');
+    const headers = auth(owner.token);
+    const save = (payload: typeof mondayRule) =>
+      app.inject({ method: 'PUT', url, headers, payload });
+    const listVotes = async () => {
+      const response = await app.inject({ method: 'GET', url: '/api/v1/boss-votes', headers });
+      expect(response.statusCode).toBe(200);
+      return response.json().data;
+    };
+
+    const initial = await save(mondayRule);
+    expect(initial.statusCode).toBe(200);
+    const id = initial.json().data.id;
+    const targets = await app.inject({
+      method: 'PUT',
+      url: '/api/v1/participation-targets',
+      headers,
+      payload: { bossDefinitionIds: [id] },
+    });
+    expect(targets.statusCode).toBe(204);
+    const token = await app.inject({
+      method: 'PUT',
+      url: '/api/v1/push-tokens',
+      headers,
+      payload: {
+        token: 'dungeon-push-'.repeat(12),
+        platform: 'ANDROID',
+        deviceId: 'dungeon-device',
+      },
+    });
+    expect(token.statusCode).toBe(200);
+
+    const prior = Date.parse('2026-12-07T21:30:00+09:00');
+    const oldKey = `고정|공통|길던|${prior}`;
+    const joined = await app.inject({
+      method: 'PUT',
+      url: `/api/v1/boss-votes/${encodeURIComponent(oldKey)}/participation`,
+      headers,
+      payload: { boss: '길던', spawnTime: prior },
+    });
+    expect(joined.statusCode).toBe(200);
+    expect(joined.json()).toEqual({ data: { joined: true } });
+
+    vi.setSystemTime(new Date('2026-12-08T10:00:00+09:00'));
+    const replacement = await save(wednesdayRule);
+    expect(replacement.statusCode).toBe(200);
+    expect(replacement.json().data.id).toBe(id);
+    const next = Date.parse('2026-12-09T20:30:00+09:00');
+    const obsoleteNext = Date.parse('2026-12-14T21:30:00+09:00');
+    const beforeAnySetting = Date.parse('2026-12-02T20:30:00+09:00');
+    expect(await listVotes()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          voteKey: oldKey,
+          isFixed: true,
+          isHistory: true,
+          participantCount: 1,
+          joined: true,
+        }),
+        expect.objectContaining({
+          voteKey: `고정|공통|길던|${next}`,
+          isFixed: true,
+          isHistory: false,
+        }),
+      ]),
+    );
+
+    app.db
+      .prepare(
+        `INSERT INTO participation_states (guild_id, vote_key, spawn_time, state, updated_by)
+      VALUES (?, ?, ?, 'INACTIVE', ?)`,
+      )
+      .run(owner.guildId, oldKey, prior, owner.userId);
+    const response = await app.inject({
+      method: 'GET',
+      url: '/api/v1/vote-stats?month=2026-12',
+      headers,
+    });
+    expect(response.statusCode).toBe(200);
+    const stats = response.json().data.days.flatMap((day: { bosses: unknown[] }) => day.bosses);
+    expect(stats).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ voteKey: oldKey, participantCount: 1 }),
+        expect.objectContaining({ voteKey: `고정|공통|길던|${next}` }),
+      ]),
+    );
+    const statsKeys = stats.map((vote: { voteKey: string }) => vote.voteKey);
+    expect(statsKeys).not.toContain(`고정|공통|길던|${obsoleteNext}`);
+    expect(statsKeys).not.toContain(`고정|공통|길던|${beforeAnySetting}`);
+
+    const push = new PushNotificationsRepository(app.db);
+    const dungeonPushes = (spawn: number) =>
+      push.findDueCandidates(spawn - 300_000, 1_000, 300).filter(({ boss }) => boss === '길던');
+    expect(dungeonPushes(next)).toEqual([
+      expect.objectContaining({ bossDefinitionId: id, spawnTime: next }),
+    ]);
+    expect(dungeonPushes(obsoleteNext)).toEqual([]);
+
+    const removeTarget = await app.inject({
+      method: 'PUT',
+      url: '/api/v1/participation-targets',
+      headers,
+      payload: { bossDefinitionIds: [] },
+    });
+    expect(removeTarget.statusCode).toBe(204);
+    expect(await listVotes()).toEqual([
+      expect.objectContaining({ voteKey: oldKey, participantCount: 1 }),
+    ]);
   }, 15_000);
 });

@@ -2,17 +2,22 @@ import { AppError } from '../../shared/errors/app-error';
 import type { BossDefinition } from '../bosses/bosses.types';
 import { BossesService } from '../bosses/bosses.service';
 import { SchedulesRepository } from './schedules.repository';
-import type {
-  BossSchedule,
-  ParticipationToggleInput,
-  ResolvedScheduleInput,
-  ScheduleActor,
-  ScheduleInput,
-  VoteOccurrence,
+import {
+  GUILD_DUNGEON_KEY,
+  isGuildDungeon,
+  type BossSchedule,
+  type GuildDungeonInput,
+  type GuildDungeonSchedule,
+  type ParticipationToggleInput,
+  type ResolvedScheduleInput,
+  type ScheduleActor,
+  type ScheduleInput,
+  type VoteOccurrence,
 } from './schedules.types';
 
 const MAX_EPOCH_MS = 8_640_000_000_000_000;
 const DAY_LABELS = ['일', '월', '화', '수', '목', '금', '토'];
+type FixedRule = Pick<BossDefinition, 'type' | 'region' | 'boss' | 'days' | 'timeText'>;
 
 export class SchedulesService {
   public constructor(
@@ -20,6 +25,19 @@ export class SchedulesService {
     private readonly bossesService: BossesService,
     private readonly retentionDays: number,
   ) {}
+
+  public getGuildDungeon(userId: number, guildId: number): GuildDungeonSchedule | null {
+    this.requireActiveActor(userId, guildId);
+    return this.repository.findGuildDungeon(guildId);
+  }
+
+  public saveGuildDungeon(
+    userId: number,
+    guildId: number,
+    input: GuildDungeonInput,
+  ): GuildDungeonSchedule {
+    return this.repository.saveGuildDungeon(this.requireManager(userId, guildId), input);
+  }
 
   public getSchedules(userId: number, guildId: number): BossSchedule[] {
     this.requireActiveActor(userId, guildId);
@@ -189,13 +207,30 @@ export class SchedulesService {
       this.bossesService
         .getDefinitions(userId, guildId)
         .filter(
-          (definition) => definition.type === '고정' && targetSet.has(this.bossKey(definition)),
+          (definition) =>
+            definition.type === '고정' &&
+            !isGuildDungeon(definition) &&
+            targetSet.has(this.bossKey(definition)),
         ),
       startMs,
       endMs,
     );
+    const dungeonTargeted = targetSet.has(this.bossKey(GUILD_DUNGEON_KEY));
+    const recordedDungeonTimes = dungeonTargeted
+      ? null
+      : this.repository.findRecordedGuildDungeonVoteTimes(
+          guildId,
+          startMs,
+          Math.min(endMs, Date.now()),
+        );
+    const dungeon =
+      dungeonTargeted || recordedDungeonTimes?.size
+        ? this.buildGuildDungeonOccurrences(guildId, startMs, endMs).filter(
+            ({ spawnTime }) => dungeonTargeted || recordedDungeonTimes?.has(spawnTime),
+          )
+        : [];
     const unique = new Map<string, VoteOccurrence>();
-    [...current, ...history, ...fixed].forEach((occurrence) =>
+    [...current, ...history, ...fixed, ...dungeon].forEach((occurrence) =>
       unique.set(this.voteKey(occurrence), occurrence),
     );
     return [...unique.values()].sort((a, b) => a.spawnTime - b.spawnTime);
@@ -272,6 +307,9 @@ export class SchedulesService {
     if (definition.type !== '고정') {
       return this.repository.findByDefinition(guildId, definition.id)?.spawnTime === spawnTime;
     }
+    if (isGuildDungeon(definition)) {
+      return this.buildGuildDungeonOccurrences(guildId, spawnTime, spawnTime).length > 0;
+    }
     if (!definition.timeText || !definition.days) return false;
     const seoul = new Date(spawnTime + 9 * 3_600_000);
     const [hour, minute, second] = definition.timeText.split(':').map(Number);
@@ -283,8 +321,25 @@ export class SchedulesService {
     );
   }
 
+  private buildGuildDungeonOccurrences(
+    guildId: number,
+    startMs: number,
+    endMs: number,
+  ): VoteOccurrence[] {
+    const now = Date.now();
+    return this.repository
+      .findGuildDungeonPeriods(guildId, startMs, endMs)
+      .flatMap((period) =>
+        this.buildFixedOccurrences(
+          [{ ...GUILD_DUNGEON_KEY, timeText: period.timeText, days: period.days }],
+          Math.max(startMs, period.effectiveAt),
+          Math.min(endMs, period.effectiveUntil === null ? endMs : period.effectiveUntil - 1),
+        ).map((occurrence) => ({ ...occurrence, isHistory: occurrence.spawnTime <= now })),
+      );
+  }
+
   private buildFixedOccurrences(
-    definitions: BossDefinition[],
+    definitions: FixedRule[],
     startMs: number,
     endMs: number,
   ): VoteOccurrence[] {

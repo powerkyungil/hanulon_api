@@ -22,6 +22,7 @@ interface BossRow {
   days: string | null;
   color: string | null;
   sort_order: number;
+  effective_at?: number | null;
 }
 
 const mapBoss = (row: BossRow): BossDefinition => ({
@@ -35,6 +36,7 @@ const mapBoss = (row: BossRow): BossDefinition => ({
   days: row.days,
   color: row.color,
   sortOrder: row.sort_order,
+  ...(row.effective_at == null ? {} : { effectiveAt: row.effective_at }),
 });
 
 // Fixed events share a name across several times (for example two world boss
@@ -107,8 +109,10 @@ export class BossesRepository {
           .prepare(
             `
             SELECT id, guild_id, type, region, boss, cooldown_hours, time_text, days, color, sort_order
-            FROM boss_definitions
-            WHERE guild_id = ?
+            FROM boss_definitions AS d
+            WHERE guild_id = ? AND NOT EXISTS (
+              SELECT 1 FROM guild_dungeon_schedule_revisions AS r WHERE r.boss_definition_id = d.id
+            )
             ORDER BY id ASC
           `,
           )
@@ -250,9 +254,9 @@ export class BossesRepository {
     const rows = this.db
       .prepare(
         `
-          SELECT id, guild_id, type, region, boss, cooldown_hours, time_text, days, color, sort_order
-          FROM boss_definitions
-          WHERE guild_id = ?
+          SELECT id, guild_id, type, region, boss, cooldown_hours, time_text, days, color, sort_order, effective_at
+          FROM boss_definition_periods
+          WHERE guild_id = ? AND effective_until IS NULL
           ORDER BY sort_order ASC, id ASC
         `,
       )
@@ -268,9 +272,9 @@ export class BossesRepository {
     const rows = this.db
       .prepare(
         `
-          SELECT id, guild_id, type, region, boss, cooldown_hours, time_text, days, color, sort_order
-          FROM boss_definitions
-          WHERE guild_id = ? AND type = ? AND region = ? AND boss = ?
+          SELECT id, guild_id, type, region, boss, cooldown_hours, time_text, days, color, sort_order, effective_at
+          FROM boss_definition_periods
+          WHERE guild_id = ? AND effective_until IS NULL AND type = ? AND region = ? AND boss = ?
           ORDER BY id ASC
         `,
       )

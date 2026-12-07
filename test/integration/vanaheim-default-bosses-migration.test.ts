@@ -52,6 +52,8 @@ const createLegacyDatabase = () => {
       join(MIGRATION_DIRECTORY, CATALOG_SYNC_MIGRATION),
       join(directory, CATALOG_SYNC_MIGRATION),
     );
+    const dungeonMigration = '033_guild_dungeon_schedules.sql';
+    copyFileSync(join(MIGRATION_DIRECTORY, dungeonMigration), join(directory, dungeonMigration));
     runMigrations(db, directory);
   };
   return { db, directory, applyVanaheimMigration, applyCatalogSyncMigration };

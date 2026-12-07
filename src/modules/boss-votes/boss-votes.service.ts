@@ -1,6 +1,7 @@
 import { AppError } from '../../shared/errors/app-error';
 import { makeCharacterKey } from '../../shared/character-identity';
 import { SchedulesService } from '../schedules/schedules.service';
+import { isGuildDungeon } from '../schedules/schedules.types';
 import { BossVotesRepository } from './boss-votes.repository';
 import type {
   ManualVoteInput,
@@ -230,7 +231,9 @@ export class BossVotesService {
     const visible = baseVotes.filter(
       (vote) =>
         states[vote.voteKey] !== 'DELETED' &&
-        (includeClosed || states[vote.voteKey] !== 'INACTIVE'),
+        (includeClosed ||
+          states[vote.voteKey] !== 'INACTIVE' ||
+          (vote.isFixed && vote.isHistory && isGuildDungeon(vote))),
     );
     const participantRows = this.repository.findParticipantsInRange(guildId, startMs, endMs);
     const visibleKeys = new Set(visible.map((vote) => vote.voteKey));
