@@ -1,33 +1,28 @@
 # GitHub Actions 운영 배포
 
-`main` 대상 PR과 `main` push에서 Node.js 22로 설치, 린트, 타입 검사, 테스트, 빌드를 실행한다. 자동 배포를 활성화하면 `main` push 또는 Actions의 **Run workflow**로 최신 `main`을 배포할 수 있다.
+`main` 대상 PR과 `main` push에서 Node.js 22로 린트, 타입 검사, 테스트, 빌드를 실행한다. 검증이 끝난 `main` 빌드는 Actions 아티팩트에 보관된다.
 
-## GitHub 설정
+## AWS와 GitHub 설정
 
-저장소 **Settings → Environments**에서 `production` 환경을 만들고 배포 브랜치로 `main`을 지정한다. 운영 서버에서 실제로 사용하는 값으로 다음 항목을 설정한다.
+AWS 서울 리전의 EC2 Instance Connect Endpoint를 경유한다. AWS IAM은 GitHub OIDC의 `repo:powerkyungil/hanulon_api:environment:production` 클레임을 가진 실행에만 임시 권한을 주며, 대상 인스턴스 한 대와 `hanulon-deploy` 계정의 SSH 연결만 허용한다. 엔드포인트 보안 그룹은 대상 보안 그룹으로 보내는 TCP 22만 허용한다.
 
-| 위치                   | 이름                        | 값                                                                                                                         |
-| ---------------------- | --------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| production 환경 변수   | `DEPLOY_HOST`               | 운영 SSH 서버 주소                                                                                                         |
-| production 환경 변수   | `DEPLOY_PORT`               | SSH 포트. 생략하면 `22`                                                                                                    |
-| production 환경 변수   | `DEPLOY_USER`               | SSH 배포 계정                                                                                                              |
-| production 환경 변수   | `DEPLOY_APP_DIR`            | 기존 API 작업 디렉터리. 예시 `/var/www/html/hanulon_api`                                                                   |
-| production 환경 변수   | `DEPLOY_API_UNIT`           | 실제 API systemd 유닛 이름. `.service` 포함                                                                                |
-| production 환경 변수   | `DEPLOY_NODE_BIN_DIR`       | 기존 서비스의 Node.js 22 및 npm 경로. 예시 `/opt/node22/bin`                                                               |
-| production 환경 시크릿 | `DEPLOY_SSH_KEY`            | 배포 계정에 등록한 전용 SSH 개인키                                                                                         |
-| production 환경 시크릿 | `DEPLOY_KNOWN_HOSTS`        | 운영 콘솔이나 기존 신뢰 경로로 확인한 서버 공개키의 OpenSSH known_hosts 항목. 포트가 22가 아니면 `[호스트]:포트` 형식 사용 |
-| 저장소 Actions 변수    | `PRODUCTION_DEPLOY_ENABLED` | 운영 설정을 마치면 `true`                                                                                                  |
+GitHub 저장소 **Settings → Environments → production**에서 배포 브랜치를 `main`으로 지정하고, 환경 변수 `DEPLOY_TARGET`에 다음 키를 가진 JSON을 등록한다.
 
-운영 서버에는 Bash, `flock`, `sqlite3`, `curl`이 필요하다. SSH 배포 계정은 로그인 셸로 Bash를 사용하며 API 디렉터리와 기존 DB 백업에 필요한 읽기·쓰기 권한이 있어야 한다. API 서비스와 FCM 타이머는 같은 작업 디렉터리와 `.env`를 사용하고, API 서비스는 `dist/server.js`를 실행해야 한다. DB 경로와 포트를 서비스에서 별도로 덮어쓰는 경우에는 배포 스크립트에서도 동일한 값을 읽도록 맞춘다.
+| 키            | 값                                             |
+| ------------- | ---------------------------------------------- |
+| `role`        | 배포용 AWS IAM 역할 ARN                        |
+| `endpoint`    | EC2 Instance Connect Endpoint ID               |
+| `endpointDns` | 해당 엔드포인트 DNS 이름                       |
+| `instance`    | 운영 EC2 인스턴스 ID                           |
+| `privateIp`   | 운영 EC2의 사설 IPv4 주소                      |
+| `hostKey`     | 운영 서버에서 지문을 확인한 ED25519 SSH 공개키 |
 
-배포 계정에 비대화형 `sudo` 권한이 필요한 명령은 FCM 타이머 중지·시작, FCM 서비스와 API 유닛 동시 중지, API 유닛 시작이다. 유닛 이름과 명령 인자는 [배포 스크립트](deploy-api.sh)에서 확인할 수 있다.
+**Actions → API CI/CD → Run workflow**에서 `main`과 `check`를 선택해 인증, SSH 터널과 서버 준비 상태를 확인한다. 검증이 끝나면 저장소 Actions 변수 `PRODUCTION_DEPLOY_ENABLED`를 `true`로 바꾼다. 이후 `main` push로 자동 배포하거나 Actions에서 `deploy`를 실행할 수 있다.
 
-## 배포와 복구
+## 서버 설정과 복구
 
-1. 운영 데이터 변환이 예정되어 있으면 활성화 전에 해당 배포 문서의 사전 검증을 수행한다.
-2. 검증된 빌드에 운영 의존성을 설치한 뒤 API와 FCM 타이머를 중지한다. SQLite 백업과 무결성 검사를 완료하고 `dist`를 새 빌드로 전환한다.
-3. API를 시작하고 로컬 `/api/v1/health/ready`의 성공 응답을 확인한다. 기존에 활성화되어 있던 FCM 타이머를 재개한다.
+배포 진입점은 root 소유의 `/usr/local/bin/hanulon-ci-ssh`와 `/usr/local/sbin/hanulon-ci-deploy`이며 각각 저장소의 `ops/deploy-ssh.sh`, `ops/deploy-api.sh`에서 설치한다. 서버에서 스크립트를 업데이트할 때는 배포할 커밋의 파일과 체크섬을 확인한다. SSH의 `hanulon-deploy` 계정은 강제 명령으로 진입점만 실행하며, 해당 배포 스크립트에만 비대화형 sudo 권한을 갖는다. 패키지 설치와 빌드 파일 압축 해제는 배포 계정 권한으로 실행한다.
 
-릴리스 경로는 배포 로그에 표시된다. 새 API 시작 이후 실패하면 스크립트가 API와 타이머를 중지한다. 운영 로그를 확인한 뒤 DB 복구가 필요하면 쓰기 프로세스를 모두 중지한 상태에서 실패한 DB와 WAL을 별도 보관한다. 릴리스의 `backup/database.sqlite`를 기존 DB 경로에 복구하고 기존 소유자와 권한을 적용한다. 현재 `dist` 링크를 옮기고 릴리스의 `previous-dist`를 API 디렉터리의 원래 `dist` 경로로 되돌린 뒤, API 준비 상태를 확인하고 이전에 사용 중이던 타이머를 재개한다.
+작업 디렉터리는 `/opt/hanulon-api/current`다. 새 빌드는 `/opt/hanulon-api/releases` 아래에 준비한다. API와 FCM 타이머를 멈추고 `/var/lib/hanulon-api/hanulon.sqlite`를 백업한 뒤, 무결성 검사를 통과하면 활성 릴리스 링크를 전환한다. API를 시작하고 내부 포트 3002에서 `/api/v1/health/ready`가 성공하면 기존에 활성화돼 있던 FCM 타이머를 재개한다.
 
-릴리스와 백업은 `DEPLOY_APP_DIR/.deploy` 아래에 보관된다. 운영 디스크 사용량을 확인하고 현재 및 복구용 이전 빌드가 가리키는 릴리스와 필요한 백업을 남겨 관리한다.
+새 API 시작 이후 실패하면 API와 타이머를 중지한다. 복구 위치는 배포 로그에 표시된다. 필요하면 실패 당시 DB와 WAL을 별도 보관하고 `/var/lib/hanulon-api/ci-backups` 안의 `database.sqlite`를 기존 소유자와 권한으로 복구한다. 같은 디렉터리의 `previous-release`를 기준으로 `current` 링크를 되돌린 뒤 API 준비 상태를 확인하고 타이머를 재개한다. 데이터 변환이 포함된 릴리스는 배포 전에 해당 마이그레이션의 운영 절차를 확인한다.

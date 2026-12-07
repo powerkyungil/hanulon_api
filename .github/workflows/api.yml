@@ -6,6 +6,12 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      operation:
+        description: Check production access or deploy main
+        type: choice
+        options: [check, deploy]
+        default: check
 
 permissions:
   contents: read
@@ -31,10 +37,10 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
-      - run: bash -n ops/deploy-api.sh
+      - run: bash -n ops/deploy-api.sh && bash -n ops/deploy-ssh.sh
       - name: Package verified build
         if: github.ref == 'refs/heads/main'
-        run: tar -czf api-release.tgz dist package.json package-lock.json ops/deploy-api.sh
+        run: tar -czf api-release.tgz dist package.json package-lock.json
       - uses: actions/upload-artifact@v4
         if: github.ref == 'refs/heads/main'
         with:
@@ -46,62 +52,82 @@ jobs:
   deploy:
     name: Deploy production
     needs: verify
-    if: github.ref == 'refs/heads/main' && vars.PRODUCTION_DEPLOY_ENABLED == 'true'
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.operation == 'check') ||
+       vars.PRODUCTION_DEPLOY_ENABLED == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: production
+    permissions:
+      contents: read
+      id-token: write
     concurrency:
       group: api-production
       cancel-in-progress: false
     steps:
       - uses: actions/download-artifact@v4
+        if: inputs.operation != 'check'
         with:
           name: api-release
-      - name: Deploy verified main build over SSH
+      - name: Read deployment target
+        id: target
         env:
-          GH_TOKEN: ${{ github.token }}
-          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
-          DEPLOY_PORT: ${{ vars.DEPLOY_PORT || '22' }}
-          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
-          DEPLOY_APP_DIR: ${{ vars.DEPLOY_APP_DIR }}
-          DEPLOY_API_UNIT: ${{ vars.DEPLOY_API_UNIT }}
-          DEPLOY_NODE_BIN_DIR: ${{ vars.DEPLOY_NODE_BIN_DIR }}
-          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_TARGET: ${{ vars.DEPLOY_TARGET }}
         run: |
           set -euo pipefail
-          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
-          if [[ "$main_sha" != "$GITHUB_SHA" ]]; then
-            echo "A newer commit is on main. Skipping this release."
-            exit 0
+          role=$(jq -er '.role | select(test("^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_-]+$"))' <<< "$DEPLOY_TARGET")
+          printf 'role=%s\n' "$role" >> "$GITHUB_OUTPUT"
+      - uses: aws-actions/configure-aws-credentials@v5
+        with:
+          aws-region: ap-northeast-2
+          role-to-assume: ${{ steps.target.outputs.role }}
+      - name: Connect through the EC2 Instance Connect Endpoint
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_TARGET: ${{ vars.DEPLOY_TARGET }}
+          OPERATION: ${{ inputs.operation || 'deploy' }}
+        run: |
+          set -euo pipefail
+          if [[ "$OPERATION" == deploy ]]; then
+            main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+            if [[ "$main_sha" != "$GITHUB_SHA" ]]; then
+              echo "A newer commit is on main. Skipping this release."
+              exit 0
+            fi
           fi
 
-          : "${DEPLOY_HOST:?}" "${DEPLOY_USER:?}" "${DEPLOY_APP_DIR:?}" "${DEPLOY_API_UNIT:?}"
-          : "${DEPLOY_NODE_BIN_DIR:?}" "${DEPLOY_SSH_KEY:?}" "${DEPLOY_KNOWN_HOSTS:?}"
-          [[ "$DEPLOY_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.:-]*$ ]]
-          [[ "$DEPLOY_USER" =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ ]]
-          [[ "$DEPLOY_PORT" =~ ^[0-9]+$ ]]
+          EICE_ID=$(jq -er '.endpoint' <<< "$DEPLOY_TARGET")
+          EICE_DNS=$(jq -er '.endpointDns' <<< "$DEPLOY_TARGET")
+          TARGET_IP=$(jq -er '.privateIp' <<< "$DEPLOY_TARGET")
+          export EICE_ID EICE_DNS TARGET_IP
+          instance=$(jq -er '.instance' <<< "$DEPLOY_TARGET")
+          host_key=$(jq -er '.hostKey | select(test("^ssh-ed25519 [A-Za-z0-9+/=]+$"))' <<< "$DEPLOY_TARGET")
 
           umask 077
           ssh_dir=$(mktemp -d)
           trap 'rm -rf "$ssh_dir"' EXIT
-          printf '%s\n' "$DEPLOY_SSH_KEY" > "$ssh_dir/key"
-          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          printf 'hanulon-prod %s\n' "$host_key" > "$ssh_dir/known_hosts"
+          ssh-keygen -qt ed25519 -N '' -f "$ssh_dir/key"
+          cat > "$ssh_dir/proxy" <<'PROXY'
+          exec aws ec2-instance-connect open-tunnel \
+            --instance-connect-endpoint-id "$EICE_ID" --instance-connect-endpoint-dns-name "$EICE_DNS" \
+            --private-ip-address "$TARGET_IP" --remote-port 22 --max-tunnel-duration 900
+          PROXY
+          aws ec2-instance-connect send-ssh-public-key --instance-id "$instance" \
+            --instance-os-user hanulon-deploy --ssh-public-key "file://$ssh_dir/key.pub" --query Success --output text |
+            grep -Fx True
 
-          bootstrap='set -eu
-          app_dir=$1
-          test -d "$app_dir"
-          umask 077
-          mkdir -p "$app_dir/.deploy"
-          release=$(mktemp -d "$app_dir/.deploy/$2.XXXXXXXX")
-          (umask 022; tar -xzf - -C "$release")
-          exec bash "$release/ops/deploy-api.sh" "$app_dir" "$release" "$3" "$4"'
-          printf -v remote_command 'bash -c %q bash %q %q %q %q' \
-            "$bootstrap" "$DEPLOY_APP_DIR" "$GITHUB_SHA" "$DEPLOY_API_UNIT" "$DEPLOY_NODE_BIN_DIR"
-
-          ssh -F /dev/null -T -p "$DEPLOY_PORT" -i "$ssh_dir/key" \
-            -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15 \
-            -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \
-            -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null \
-            -o UserKnownHostsFile="$ssh_dir/known_hosts" \
-            -l "$DEPLOY_USER" "$DEPLOY_HOST" "$remote_command" < api-release.tgz
+          ssh_options=(
+            -F /dev/null -T -i "$ssh_dir/key"
+            -o "ProxyCommand=bash $ssh_dir/proxy" -o HostKeyAlias=hanulon-prod
+            -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=20
+            -o ServerAliveInterval=15 -o ServerAliveCountMax=4
+            -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null
+            -o "UserKnownHostsFile=$ssh_dir/known_hosts"
+          )
+          if [[ "$OPERATION" == check ]]; then
+            ssh "${ssh_options[@]}" hanulon-deploy@hanulon-prod check < /dev/null
+          else
+            ssh "${ssh_options[@]}" hanulon-deploy@hanulon-prod "deploy $GITHUB_SHA" < api-release.tgz
+          fi
