@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { buildApp } from '../../src/app';
 import { createTestConfig } from '../helpers/test-config';
@@ -130,6 +130,7 @@ const createManualVote = (
   });
 
 afterEach(async () => {
+  vi.useRealTimers();
   await Promise.all(openApps.splice(0).map((app) => app.close()));
 });
 
@@ -315,6 +316,8 @@ describe('boss vote routes', () => {
   });
 
   it('keeps cut/mung votes and closed state through replacement and full reset', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-08-15T14:00:00+09:00'));
     const app = await createApp();
     const owner = await createGuild(app, '이력 유지 길드', 'historyowner');
     const member = await joinGuild(app, owner.guildId, 'MEMBER', 'historymember');
