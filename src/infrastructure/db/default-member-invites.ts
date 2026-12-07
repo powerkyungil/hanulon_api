@@ -26,22 +26,22 @@ export const insertDefaultMemberInvite = (
 };
 
 export const ensureDefaultMemberInvites = (db: Database.Database): void => {
-  const guilds = db
-    .prepare(
-      `
-        SELECT guilds.id
-        FROM guilds
-        WHERE NOT EXISTS (
-          SELECT 1
-          FROM invites
-          WHERE invites.guild_id = guilds.id AND invites.role = 'MEMBER'
-        )
-        ORDER BY guilds.id ASC
-      `,
-    )
-    .all() as Array<{ id: number }>;
-
   db.transaction(() => {
+    const guilds = db
+      .prepare(
+        `
+          SELECT guilds.id
+          FROM guilds
+          WHERE NOT EXISTS (
+            SELECT 1
+            FROM invites
+            WHERE invites.guild_id = guilds.id AND invites.role = 'MEMBER'
+          )
+          ORDER BY guilds.id ASC
+        `,
+      )
+      .all() as Array<{ id: number }>;
+
     for (const guild of guilds) insertDefaultMemberInvite(db, guild.id);
-  })();
+  }).immediate();
 };

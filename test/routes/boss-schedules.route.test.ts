@@ -100,56 +100,112 @@ afterEach(async () => {
 });
 
 describe('boss definition and schedule routes', () => {
-  it('seeds default bosses per guild and allows only current database staff to manage them', async () => {
+  it('serves the same server catalog to every guild in server order', async () => {
     const app = await createApp();
     const owner = await createGuild(app, '보스 정의 길드', 'bossowner');
     const member = await joinGuild(app, owner.guildId, 'MEMBER', 'bossmember');
     const otherOwner = await createGuild(app, '다른 보스 길드', 'otherbossowner');
 
-    const defaults = await app.inject({
+    const listFor = async (token: string) => {
+      const response = await app.inject({
+        method: 'GET',
+        url: '/api/custom-bosses',
+        headers: auth(token),
+      });
+      expect(response.statusCode).toBe(200);
+      return response.json() as Array<{
+        id: number;
+        type: string;
+        region: string;
+        boss: string;
+        cooldown: number;
+        sort_order: number;
+      }>;
+    };
+    const memberRows = await listFor(member.token);
+    expect(memberRows.length).toBeGreaterThan(80);
+    expect(memberRows).toContainEqual(expect.objectContaining({ boss: '파르바', cooldown: 12 }));
+    expect(memberRows.map((row) => row.sort_order)).toEqual(memberRows.map((_, index) => index));
+
+    const withoutIds = (rows: typeof memberRows) => rows.map((row) => ({ ...row, id: undefined }));
+    expect(withoutIds(await listFor(otherOwner.token))).toEqual(withoutIds(memberRows));
+
+    const v1 = await app.inject({
       method: 'GET',
-      url: '/api/custom-bosses',
-      headers: auth(member.token),
-    });
-    expect(defaults.statusCode).toBe(200);
-    const defaultRows = defaults.json() as Array<{ id: number; boss: string; cooldown: number }>;
-    expect(defaultRows.length).toBeGreaterThan(80);
-    expect(defaultRows).toContainEqual(expect.objectContaining({ boss: '파르바', cooldown: 12 }));
-
-    const denied = await app.inject({
-      method: 'POST',
-      url: '/api/custom-bosses',
-      headers: auth(member.token),
-      payload: { type: '본섭', region: '테스트', boss: '테스트 보스', cooldown: 6 },
-    });
-    expect(denied.statusCode).toBe(403);
-
-    app.db.prepare("UPDATE users SET role = 'ADMIN' WHERE id = ?").run(member.userId);
-    const created = await app.inject({
-      method: 'POST',
-      url: '/api/custom-bosses',
-      headers: auth(member.token),
-      payload: { type: '본섭', region: '테스트', boss: '테스트 보스', cooldown: 6 },
-    });
-    expect(created.statusCode).toBe(200);
-    const createdId = (created.json() as { id: number }).id;
-
-    const isolated = await app.inject({
-      method: 'DELETE',
-      url: `/api/custom-bosses/${createdId}`,
-      headers: auth(otherOwner.token),
-    });
-    expect(isolated.statusCode).toBe(404);
-
-    const deleted = await app.inject({
-      method: 'DELETE',
-      url: `/api/v1/bosses/${createdId}`,
+      url: '/api/v1/bosses',
       headers: auth(owner.token),
     });
-    expect(deleted.statusCode).toBe(204);
+    expect(v1.statusCode).toBe(200);
+    expect((v1.json() as { data: unknown[] }).data).toHaveLength(memberRows.length);
   }, 15_000);
 
-  it('includes Vanaheim bosses once for new guilds, legacy clients, and after a reset', async () => {
+  it('rejects every boss mutation route with BOSS_CATALOG_MANAGED for any role', async () => {
+    const app = await createApp();
+    const owner = await createGuild(app, '보스 쓰기 차단 길드', 'catalogowner');
+    const member = await joinGuild(app, owner.guildId, 'MEMBER', 'catalogmember');
+    const bossId = (
+      (
+        await app.inject({ method: 'GET', url: '/api/v1/bosses', headers: auth(owner.token) })
+      ).json() as { data: Array<{ id: number }> }
+    ).data[0]!.id;
+    const countBefore = app.db
+      .prepare('SELECT COUNT(*) AS count FROM boss_definitions WHERE guild_id = ?')
+      .get(owner.guildId);
+
+    const v1Routes = [
+      { method: 'POST', url: '/api/v1/bosses', payload: { type: '본섭', boss: '새 보스' } },
+      { method: 'DELETE', url: `/api/v1/bosses/${bossId}` },
+      { method: 'PUT', url: '/api/v1/bosses/order', payload: { bossIds: [bossId] } },
+      { method: 'POST', url: '/api/v1/bosses/reset' },
+    ] as const;
+    const legacyRoutes = [
+      { method: 'POST', url: '/api/custom-bosses', payload: { type: '본섭', boss: '새 보스' } },
+      { method: 'DELETE', url: `/api/custom-bosses/${bossId}` },
+      {
+        method: 'POST',
+        url: '/api/custom-bosses/reorder',
+        payload: { orderList: [{ boss: '파르바', sort_order: 3 }] },
+      },
+      { method: 'POST', url: '/api/admin/reset-bosses' },
+    ] as const;
+
+    for (const token of [owner.token, member.token]) {
+      for (const route of v1Routes) {
+        const response = await app.inject({ ...route, headers: auth(token) });
+        expect(response.statusCode, `${route.method} ${route.url}`).toBe(409);
+        expect(response.json()).toEqual({
+          error: {
+            code: 'BOSS_CATALOG_MANAGED',
+            message: '보스 목록은 서버에서 관리합니다.',
+            details: null,
+            requestId: expect.any(String),
+          },
+        });
+      }
+      for (const route of legacyRoutes) {
+        const response = await app.inject({ ...route, headers: auth(token) });
+        expect(response.statusCode, `${route.method} ${route.url}`).toBe(409);
+        expect(response.json()).toEqual({
+          error: '보스 목록은 서버에서 관리합니다.',
+          code: 'BOSS_CATALOG_MANAGED',
+          message: '보스 목록은 서버에서 관리합니다.',
+          details: null,
+          requestId: expect.any(String),
+        });
+      }
+    }
+
+    for (const route of [...v1Routes, ...legacyRoutes]) {
+      expect((await app.inject(route)).statusCode, `${route.method} ${route.url}`).toBe(401);
+    }
+    expect(
+      app.db
+        .prepare('SELECT COUNT(*) AS count FROM boss_definitions WHERE guild_id = ?')
+        .get(owner.guildId),
+    ).toEqual(countBefore);
+  }, 15_000);
+
+  it('includes Vanaheim bosses once for new guilds and legacy clients', async () => {
     const app = await createApp();
     const owner = await createGuild(app, '바나하임 길드', 'vanaheimowner');
     const vanaheimKeys = (['침공', '본섭'] as const).flatMap((type) =>
@@ -173,15 +229,57 @@ describe('boss definition and schedule routes', () => {
     expect(
       (await listVanaheim('/api/custom-bosses')).map((row) => `${row.type}|${row.boss}`),
     ).toEqual(vanaheimKeys);
+  });
 
-    const reset = await app.inject({
-      method: 'POST',
-      url: '/api/v1/bosses/reset',
+  it('returns Freya in both Niflheim lists and the Monday guild war in both contracts', async () => {
+    const app = await createApp();
+    const owner = await createGuild(app, '프레이 검증 길드', 'freyacatalogowner');
+    const v1 = await app.inject({
+      method: 'GET',
+      url: '/api/v1/bosses',
       headers: auth(owner.token),
     });
-    expect(reset.statusCode).toBe(204);
-    expect((await listVanaheim('/api/v1/bosses')).map((row) => `${row.type}|${row.boss}`)).toEqual(
-      vanaheimKeys,
+    const legacy = await app.inject({
+      method: 'GET',
+      url: '/api/custom-bosses',
+      headers: auth(owner.token),
+    });
+    expect(v1.statusCode).toBe(200);
+    expect(legacy.statusCode).toBe(200);
+    const definitions = v1.json<{
+      data: Array<{ type: string; region: string; boss: string; cooldownHours: number }>;
+    }>().data;
+    for (const type of ['침공', '본섭']) {
+      const niflheim = definitions.filter((row) => row.type === type && row.region === '니플하임');
+      expect(niflheim.map(({ boss }) => boss)).toEqual([
+        '히로킨',
+        '호드',
+        '헤이드',
+        '프레이',
+        '이미르',
+      ]);
+      expect(niflheim.find(({ boss }) => boss === '프레이')?.cooldownHours).toBe(60);
+    }
+    expect(definitions.filter(({ boss }) => boss === '길드 쟁탈전')).toEqual([
+      expect.objectContaining({
+        type: '고정',
+        region: '공통',
+        cooldownHours: 0,
+        timeText: '21:30:00',
+        days: ['월'],
+      }),
+    ]);
+    expect(legacy.json()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: '고정',
+          region: '공통',
+          boss: '길드 쟁탈전',
+          cooldown: 0,
+          timeStr: '21:30:00',
+          days: '월',
+        }),
+      ]),
     );
   });
 
@@ -246,7 +344,9 @@ describe('boss definition and schedule routes', () => {
       .prepare(
         'SELECT id FROM boss_definitions WHERE guild_id = ? AND type = ? AND region = ? AND boss = ?',
       )
-      .get(owner.guildId, scheduleInput.type, scheduleInput.region, scheduleInput.boss) as { id: number };
+      .get(owner.guildId, scheduleInput.type, scheduleInput.region, scheduleInput.boss) as {
+      id: number;
+    };
 
     const saved = await app.inject({
       method: 'POST',
@@ -264,19 +364,14 @@ describe('boss definition and schedule routes', () => {
     });
     expect(updated.statusCode).toBe(204);
 
-    const invasion = await app.inject({
-      method: 'POST',
-      url: '/api/v1/bosses',
-      headers: auth(owner.token),
-      payload: {
-        type: '침공',
-        region: '참여 설정 시험 지역',
-        boss: scheduleInput.boss,
-        cooldownHours: 4,
-      },
-    });
-    expect(invasion.statusCode).toBe(201);
-    const invasionDefinitionId = (invasion.json() as { data: { id: number } }).data.id;
+    // The catalog has the same boss under the invasion type; targets stay independent.
+    const invasionDefinitionId = (
+      app.db
+        .prepare(
+          'SELECT id FROM boss_definitions WHERE guild_id = ? AND type = ? AND region = ? AND boss = ?',
+        )
+        .get(owner.guildId, '침공', scheduleInput.region, scheduleInput.boss) as { id: number }
+    ).id;
 
     const independentlyUpdated = await app.inject({
       method: 'PUT',
@@ -291,9 +386,11 @@ describe('boss definition and schedule routes', () => {
       url: '/api/v1/participation-targets',
       headers: auth(owner.token),
     });
-    expect(targets.json()).toEqual({
-      data: { bossDefinitionIds: [definition.id, invasionDefinitionId] },
-    });
+    const targetIds = (targets.json() as { data: { bossDefinitionIds: number[] } }).data
+      .bossDefinitionIds;
+    expect([...targetIds].sort((a, b) => a - b)).toEqual(
+      [definition.id, invasionDefinitionId].sort((a, b) => a - b),
+    );
 
     const states = await app.inject({
       method: 'GET',

@@ -1,9 +1,8 @@
 import type Database from 'better-sqlite3';
 
-import { withTransaction } from '../../infrastructure/db/transaction';
 import type { UserRole } from '../auth/auth.types';
-import { DEFAULT_BOSS_DEFINITIONS } from './bosses.constants';
-import type { BossActor, BossDefinition, BossDefinitionInput, BossKey } from './bosses.types';
+import type { DefaultBossDefinition } from './bosses.constants';
+import type { BossActor, BossCatalogSyncResult, BossDefinition, BossKey } from './bosses.types';
 
 interface ActorRow {
   id: number;
@@ -38,6 +37,22 @@ const mapBoss = (row: BossRow): BossDefinition => ({
   sortOrder: row.sort_order,
 });
 
+// Fixed events share a name across several times (for example two world boss
+// slots), so their time is part of the identity. Every other boss is
+// identified by type, region and name alone.
+const catalogKey = (definition: {
+  type: string;
+  region: string;
+  boss: string;
+  timeText: string | null;
+}): string =>
+  JSON.stringify([
+    definition.type,
+    definition.region,
+    definition.boss,
+    definition.type === '고정' ? (definition.timeText ?? '') : '',
+  ]);
+
 export class BossesRepository {
   public constructor(private readonly db: Database.Database) {}
 
@@ -54,19 +69,181 @@ export class BossesRepository {
     };
   }
 
-  public ensureDefaults(guildId: number): void {
-    const seeded = this.db
-      .prepare('SELECT 1 AS found FROM boss_definition_seed_state WHERE guild_id = ?')
-      .get(guildId) as { found: number } | undefined;
-    if (seeded) return;
+  public syncAllCatalogs(
+    catalog: readonly DefaultBossDefinition[],
+    version: string,
+  ): BossCatalogSyncResult[] {
+    return this.db
+      .transaction(() => {
+        const guilds = this.db.prepare('SELECT id FROM guilds ORDER BY id').all() as {
+          id: number;
+        }[];
+        return guilds
+          .map(({ id }) => this.syncCatalog(id, catalog, version))
+          .filter((result): result is BossCatalogSyncResult => result !== null);
+      })
+      .immediate();
+  }
 
-    withTransaction(this.db, () => {
-      const marker = this.db
-        .prepare('INSERT OR IGNORE INTO boss_definition_seed_state (guild_id) VALUES (?)')
-        .run(guildId);
-      if (marker.changes === 0) return;
-      this.insertDefaults(guildId);
-    });
+  /**
+   * Makes the guild's boss definitions match the server catalog. Existing rows
+   * keep their ids (schedules reference them); missing bosses are added,
+   * changed fields are overwritten and rows outside the catalog are deleted,
+   * which cascades to their current schedules. Returns null when the guild is
+   * already on this catalog version.
+   */
+  public syncCatalog(
+    guildId: number,
+    catalog: readonly DefaultBossDefinition[],
+    version: string,
+  ): BossCatalogSyncResult | null {
+    if (this.findSyncedVersion(guildId) === version) return null;
+
+    return this.db
+      .transaction(() => {
+        if (this.findSyncedVersion(guildId) === version) return null;
+
+        const rows = this.db
+          .prepare(
+            `
+            SELECT id, guild_id, type, region, boss, cooldown_hours, time_text, days, color, sort_order
+            FROM boss_definitions
+            WHERE guild_id = ?
+            ORDER BY id ASC
+          `,
+          )
+          .all(guildId) as BossRow[];
+        const rowsByKey = new Map<string, BossRow[]>();
+        rows.forEach((row) => {
+          const key = catalogKey({
+            type: row.type,
+            region: row.region,
+            boss: row.boss,
+            timeText: row.time_text,
+          });
+          rowsByKey.set(key, [...(rowsByKey.get(key) ?? []), row]);
+        });
+
+        const update = this.db.prepare(
+          `
+          UPDATE boss_definitions
+          SET cooldown_hours = ?, time_text = ?, days = ?, color = ?, sort_order = ?,
+              updated_at = CURRENT_TIMESTAMP
+          WHERE guild_id = ? AND id = ?
+        `,
+        );
+        const insert = this.db.prepare(
+          `
+          INSERT INTO boss_definitions (
+            guild_id, type, region, boss, cooldown_hours, time_text, days, color, sort_order
+          )
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `,
+        );
+        const keptIds = new Set<number>();
+        const schedules = this.db
+          .prepare(
+            `SELECT id, boss_definition_id FROM boss_schedules
+           WHERE guild_id = ? ORDER BY created_at DESC, id DESC`,
+          )
+          .all(guildId) as Array<{ id: number; boss_definition_id: number }>;
+        // The first schedule encountered for a key is the last registered one.
+        const rowsById = new Map(rows.map((row) => [row.id, row]));
+        const latestScheduleByKey = new Map<string, (typeof schedules)[number]>();
+        for (const schedule of schedules) {
+          const row = rowsById.get(schedule.boss_definition_id);
+          if (!row) continue;
+          const key = catalogKey({ ...row, timeText: row.time_text });
+          if (!latestScheduleByKey.has(key)) latestScheduleByKey.set(key, schedule);
+        }
+        const removeCurrentSchedule = this.db.prepare(
+          'DELETE FROM boss_schedules WHERE guild_id = ? AND boss_definition_id = ?',
+        );
+        const moveCurrentSchedule = this.db.prepare(
+          'UPDATE boss_schedules SET boss_definition_id = ? WHERE guild_id = ? AND id = ?',
+        );
+        let addedCount = 0;
+        let updatedCount = 0;
+
+        catalog.forEach((definition, sortOrder) => {
+          const key = catalogKey(definition);
+          const existing = rowsByKey.get(key)?.shift();
+          if (!existing) {
+            insert.run(
+              guildId,
+              definition.type,
+              definition.region,
+              definition.boss,
+              definition.cooldownHours,
+              definition.timeText,
+              definition.days,
+              definition.color,
+              sortOrder,
+            );
+            addedCount += 1;
+            return;
+          }
+          keptIds.add(existing.id);
+          const latestSchedule = latestScheduleByKey.get(key);
+          if (latestSchedule && latestSchedule.boss_definition_id !== existing.id) {
+            removeCurrentSchedule.run(guildId, existing.id);
+            moveCurrentSchedule.run(existing.id, guildId, latestSchedule.id);
+          }
+          if (
+            existing.cooldown_hours !== definition.cooldownHours ||
+            existing.time_text !== definition.timeText ||
+            existing.days !== definition.days ||
+            existing.color !== definition.color ||
+            existing.sort_order !== sortOrder
+          ) {
+            update.run(
+              definition.cooldownHours,
+              definition.timeText,
+              definition.days,
+              definition.color,
+              sortOrder,
+              guildId,
+              existing.id,
+            );
+            updatedCount += 1;
+          }
+        });
+
+        const remove = this.db.prepare(
+          'DELETE FROM boss_definitions WHERE guild_id = ? AND id = ?',
+        );
+        const removedRows = rows.filter((row) => !keptIds.has(row.id));
+        removedRows.forEach((row) => remove.run(guildId, row.id));
+
+        // Keep the legacy seed marker consistent for code that still reads it.
+        this.db
+          .prepare('INSERT OR IGNORE INTO boss_definition_seed_state (guild_id) VALUES (?)')
+          .run(guildId);
+        this.db
+          .prepare(
+            `
+            INSERT INTO boss_catalog_sync_state (
+              guild_id, catalog_version, added_count, updated_count, deleted_count
+            )
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(guild_id) DO UPDATE SET
+              catalog_version = excluded.catalog_version,
+              added_count = excluded.added_count,
+              updated_count = excluded.updated_count,
+              deleted_count = excluded.deleted_count,
+              synced_at = CURRENT_TIMESTAMP
+          `,
+          )
+          .run(guildId, version, addedCount, updatedCount, removedRows.length);
+
+        return {
+          guildId,
+          addedCount,
+          updatedCount,
+          deletedCount: removedRows.length,
+        };
+      })
+      .immediate();
   }
 
   public findAll(guildId: number): BossDefinition[] {
@@ -81,19 +258,6 @@ export class BossesRepository {
       )
       .all(guildId) as BossRow[];
     return rows.map(mapBoss);
-  }
-
-  public findById(guildId: number, id: number): BossDefinition | null {
-    const row = this.db
-      .prepare(
-        `
-          SELECT id, guild_id, type, region, boss, cooldown_hours, time_text, days, color, sort_order
-          FROM boss_definitions
-          WHERE guild_id = ? AND id = ?
-        `,
-      )
-      .get(guildId, id) as BossRow | undefined;
-    return row ? mapBoss(row) : null;
   }
 
   public findByKey(guildId: number, key: BossKey): BossDefinition | null {
@@ -114,148 +278,10 @@ export class BossesRepository {
     return rows.map(mapBoss);
   }
 
-  public exactDefinitionExists(guildId: number, input: BossDefinitionInput): boolean {
+  private findSyncedVersion(guildId: number): string | null {
     const row = this.db
-      .prepare(
-        `
-          SELECT 1 AS found
-          FROM boss_definitions
-          WHERE guild_id = ?
-            AND type = ?
-            AND region = ?
-            AND boss = ?
-            AND COALESCE(time_text, '') = COALESCE(?, '')
-          LIMIT 1
-        `,
-      )
-      .get(guildId, input.type, input.region, input.boss, input.timeText) as
-      { found: number } | undefined;
-    return row?.found === 1;
-  }
-
-  public create(actor: BossActor, input: BossDefinitionInput): number {
-    return withTransaction(this.db, () => {
-      const nextOrder = (
-        this.db
-          .prepare(
-            'SELECT COALESCE(MAX(sort_order), -1) + 1 AS next_order FROM boss_definitions WHERE guild_id = ?',
-          )
-          .get(actor.guildId) as { next_order: number }
-      ).next_order;
-      const result = this.db
-        .prepare(
-          `
-            INSERT INTO boss_definitions (
-              guild_id, type, region, boss, cooldown_hours, time_text, days, color, sort_order
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-          `,
-        )
-        .run(
-          actor.guildId,
-          input.type,
-          input.region,
-          input.boss,
-          input.cooldownHours,
-          input.timeText,
-          input.days,
-          input.color,
-          nextOrder,
-        );
-      const id = Number(result.lastInsertRowid);
-      this.insertAudit(actor, id, 'BOSS_CREATED', { ...input });
-      return id;
-    });
-  }
-
-  public delete(actor: BossActor, definition: BossDefinition): void {
-    withTransaction(this.db, () => {
-      this.insertAudit(actor, definition.id, 'BOSS_DELETED', {
-        type: definition.type,
-        region: definition.region,
-        boss: definition.boss,
-      });
-      this.db
-        .prepare('DELETE FROM boss_definitions WHERE guild_id = ? AND id = ?')
-        .run(actor.guildId, definition.id);
-    });
-  }
-
-  public reorderByIds(actor: BossActor, ids: number[]): void {
-    withTransaction(this.db, () => {
-      const update = this.db.prepare(
-        'UPDATE boss_definitions SET sort_order = ?, updated_at = CURRENT_TIMESTAMP WHERE guild_id = ? AND id = ?',
-      );
-      ids.forEach((id, index) => update.run(index, actor.guildId, id));
-      this.insertAudit(actor, null, 'BOSSES_REORDERED', { ids });
-    });
-  }
-
-  public reorderByBossNames(
-    actor: BossActor,
-    orderList: Array<{ boss: string; sortOrder: number }>,
-  ): void {
-    withTransaction(this.db, () => {
-      const update = this.db.prepare(
-        'UPDATE boss_definitions SET sort_order = ?, updated_at = CURRENT_TIMESTAMP WHERE guild_id = ? AND boss = ?',
-      );
-      orderList.forEach((item) => update.run(item.sortOrder, actor.guildId, item.boss));
-      this.insertAudit(actor, null, 'BOSSES_REORDERED', { orderList });
-    });
-  }
-
-  public reset(actor: BossActor): void {
-    withTransaction(this.db, () => {
-      const removed = this.db
-        .prepare('DELETE FROM boss_definitions WHERE guild_id = ?')
-        .run(actor.guildId).changes;
-      this.insertDefaults(actor.guildId);
-      this.insertAudit(actor, null, 'BOSSES_RESET', {
-        removedCount: removed,
-        insertedCount: DEFAULT_BOSS_DEFINITIONS.length,
-      });
-    });
-  }
-
-  private insertDefaults(guildId: number): void {
-    const insert = this.db.prepare(
-      `
-        INSERT INTO boss_definitions (
-          guild_id, type, region, boss, cooldown_hours, time_text, days, color, sort_order
-        )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `,
-    );
-    DEFAULT_BOSS_DEFINITIONS.forEach((definition, index) =>
-      insert.run(
-        guildId,
-        definition.type,
-        definition.region,
-        definition.boss,
-        definition.cooldownHours,
-        definition.timeText,
-        definition.days,
-        definition.color,
-        index,
-      ),
-    );
-  }
-
-  private insertAudit(
-    actor: BossActor,
-    definitionId: number | null,
-    action: 'BOSS_CREATED' | 'BOSS_DELETED' | 'BOSSES_REORDERED' | 'BOSSES_RESET',
-    metadata: Record<string, unknown>,
-  ): void {
-    this.db
-      .prepare(
-        `
-          INSERT INTO boss_audit_logs (
-            guild_id, actor_user_id, boss_definition_id, action, metadata_json
-          )
-          VALUES (?, ?, ?, ?, ?)
-        `,
-      )
-      .run(actor.guildId, actor.id, definitionId, action, JSON.stringify(metadata));
+      .prepare('SELECT catalog_version FROM boss_catalog_sync_state WHERE guild_id = ?')
+      .get(guildId) as { catalog_version: string } | undefined;
+    return row?.catalog_version ?? null;
   }
 }

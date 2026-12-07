@@ -12,17 +12,40 @@ export interface DatabaseContext {
   migrationsApplied: number;
 }
 
+const busyTimeoutMs = 5000;
+
+const enableWal = (db: Database.Database): void => {
+  const deadline = Date.now() + busyTimeoutMs;
+  const retrySignal = new Int32Array(new SharedArrayBuffer(4));
+  for (;;) {
+    try {
+      db.pragma('journal_mode = WAL');
+      return;
+    } catch (error) {
+      if (!(error instanceof Database.SqliteError) || error.code !== 'SQLITE_BUSY') throw error;
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) throw error;
+      // The first WAL transition can return BUSY immediately despite busy_timeout.
+      Atomics.wait(retrySignal, 0, 0, Math.min(25, remainingMs));
+    }
+  }
+};
+
 export const openDatabase = (config: AppConfig): DatabaseContext => {
   fs.mkdirSync(path.dirname(config.databasePath), { recursive: true });
 
   const db = new Database(config.databasePath);
-  db.pragma('foreign_keys = ON');
-  db.pragma('journal_mode = WAL');
-  db.pragma('busy_timeout = 5000');
+  try {
+    db.pragma(`busy_timeout = ${busyTimeoutMs}`);
+    db.pragma('foreign_keys = ON');
+    enableWal(db);
 
-  const migrationsDirectory = path.resolve(__dirname, 'migrations');
-  const migrationsApplied = runMigrations(db, migrationsDirectory);
-  ensureDefaultMemberInvites(db);
-
-  return { db, migrationsApplied };
+    const migrationsDirectory = path.resolve(__dirname, 'migrations');
+    const migrationsApplied = runMigrations(db, migrationsDirectory);
+    ensureDefaultMemberInvites(db);
+    return { db, migrationsApplied };
+  } catch (error) {
+    db.close();
+    throw error;
+  }
 };
