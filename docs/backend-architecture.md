@@ -756,7 +756,8 @@ Flutter 이미지 선택
 
 ### 11.2 운영
 
-- TypeScript를 `dist/`로 빌드하고 production dependency만 설치한다.
+- GitHub Actions는 `main` 대상 PR과 `main` push에서 린트, 타입 검사, 테스트, 빌드를 수행한다. 자동 배포를 활성화하면 검증을 통과한 최신 `main` 빌드를 운영 서버로 전송한다.
+- 운영 서버에서 production dependency를 설치하고 SQLite를 백업한 뒤 새 빌드를 활성화한다. **production 설정과 실패 시 복구 절차**는 [GitHub Actions 운영 배포](../ops/github-actions-deployment.md)를 따른다.
 - Naver Cloud Micro에서는 Fastify 단일 fork만 실행한다.
 - PM2를 사용한다면 `fork` 모드만 사용하고 cluster mode는 사용하지 않는다.
 - Docker는 초기 운영에서 사용하지 않는다. 이미지와 daemon 오버헤드가 필요하지 않기 때문이다.
