@@ -344,10 +344,11 @@ describe('boss definition and schedule routes', () => {
 
   it('manages participation targets and toggles occurrence participation without cross-guild leaks', async () => {
     const app = await createApp();
+    const currentSchedule = { ...scheduleInput, spawnTime: Date.now() + 3_600_000 };
     const owner = await createGuild(app, '참여 일정 길드', 'participantowner');
     const member = await joinGuild(app, owner.guildId, 'MEMBER', 'participantmember');
     const otherOwner = await createGuild(app, '외부 참여 길드', 'otherparticipant');
-    expect((await saveSchedule(app, owner.token)).statusCode).toBe(200);
+    expect((await saveSchedule(app, owner.token, currentSchedule)).statusCode).toBe(200);
 
     const deniedTargets = await app.inject({
       method: 'POST',
@@ -365,16 +366,14 @@ describe('boss definition and schedule routes', () => {
     });
     expect(targets.statusCode).toBe(200);
 
-    const toggleUrl = `/api/participants/${encodeURIComponent(scheduleInput.boss)}`;
+    const { boss, type, region, spawnTime } = currentSchedule;
+    const toggleUrl = `/api/participants/${encodeURIComponent(boss)}`;
+    const togglePayload = { type, region, spawnTime };
     const joined = await app.inject({
       method: 'POST',
       url: toggleUrl,
       headers: auth(member.token),
-      payload: {
-        type: scheduleInput.type,
-        region: scheduleInput.region,
-        spawnTime: scheduleInput.spawnTime,
-      },
+      payload: togglePayload,
     });
     expect(joined.json()).toEqual({ joined: true });
 
@@ -383,7 +382,7 @@ describe('boss definition and schedule routes', () => {
       url: '/api/participants',
       headers: auth(owner.token),
     });
-    const voteKey = `${scheduleInput.type}|${scheduleInput.region}|${scheduleInput.boss}|${scheduleInput.spawnTime}`;
+    const voteKey = `${type}|${region}|${boss}|${spawnTime}`;
     expect(participants.json()).toEqual({ [voteKey]: ['participantmember'] });
 
     const isolated = await app.inject({
@@ -400,16 +399,12 @@ describe('boss definition and schedule routes', () => {
           VALUES (?, ?, ?, 'INACTIVE', ?)
         `,
       )
-      .run(owner.guildId, voteKey, scheduleInput.spawnTime, owner.userId);
+      .run(owner.guildId, voteKey, spawnTime, owner.userId);
     const closed = await app.inject({
       method: 'POST',
       url: toggleUrl,
       headers: auth(member.token),
-      payload: {
-        type: scheduleInput.type,
-        region: scheduleInput.region,
-        spawnTime: scheduleInput.spawnTime,
-      },
+      payload: togglePayload,
     });
     expect(closed.statusCode).toBe(409);
     expect(closed.json()).toMatchObject({ code: 'PARTICIPATION_CLOSED' });

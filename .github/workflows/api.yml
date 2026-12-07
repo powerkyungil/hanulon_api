@@ -1,0 +1,107 @@
+name: API CI/CD
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify API
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NODE_ENV: test
+      JWT_SECRET: ci-only-test-secret
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - run: bash -n ops/deploy-api.sh
+      - name: Package verified build
+        if: github.ref == 'refs/heads/main'
+        run: tar -czf api-release.tgz dist package.json package-lock.json ops/deploy-api.sh
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main'
+        with:
+          name: api-release
+          path: api-release.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  deploy:
+    name: Deploy production
+    needs: verify
+    if: github.ref == 'refs/heads/main' && vars.PRODUCTION_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production
+    concurrency:
+      group: api-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: api-release
+      - name: Deploy verified main build over SSH
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ vars.DEPLOY_PORT || '22' }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+          DEPLOY_APP_DIR: ${{ vars.DEPLOY_APP_DIR }}
+          DEPLOY_API_UNIT: ${{ vars.DEPLOY_API_UNIT }}
+          DEPLOY_NODE_BIN_DIR: ${{ vars.DEPLOY_NODE_BIN_DIR }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          if [[ "$main_sha" != "$GITHUB_SHA" ]]; then
+            echo "A newer commit is on main. Skipping this release."
+            exit 0
+          fi
+
+          : "${DEPLOY_HOST:?}" "${DEPLOY_USER:?}" "${DEPLOY_APP_DIR:?}" "${DEPLOY_API_UNIT:?}"
+          : "${DEPLOY_NODE_BIN_DIR:?}" "${DEPLOY_SSH_KEY:?}" "${DEPLOY_KNOWN_HOSTS:?}"
+          [[ "$DEPLOY_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.:-]*$ ]]
+          [[ "$DEPLOY_USER" =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ ]]
+          [[ "$DEPLOY_PORT" =~ ^[0-9]+$ ]]
+
+          umask 077
+          ssh_dir=$(mktemp -d)
+          trap 'rm -rf "$ssh_dir"' EXIT
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+
+          bootstrap='set -eu
+          app_dir=$1
+          test -d "$app_dir"
+          umask 077
+          mkdir -p "$app_dir/.deploy"
+          release=$(mktemp -d "$app_dir/.deploy/$2.XXXXXXXX")
+          (umask 022; tar -xzf - -C "$release")
+          exec bash "$release/ops/deploy-api.sh" "$app_dir" "$release" "$3" "$4"'
+          printf -v remote_command 'bash -c %q bash %q %q %q %q' \
+            "$bootstrap" "$DEPLOY_APP_DIR" "$GITHUB_SHA" "$DEPLOY_API_UNIT" "$DEPLOY_NODE_BIN_DIR"
+
+          ssh -F /dev/null -T -p "$DEPLOY_PORT" -i "$ssh_dir/key" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15 \
+            -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \
+            -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null \
+            -o UserKnownHostsFile="$ssh_dir/known_hosts" \
+            -l "$DEPLOY_USER" "$DEPLOY_HOST" "$remote_command" < api-release.tgz
