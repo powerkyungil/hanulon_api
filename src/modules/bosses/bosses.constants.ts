@@ -47,6 +47,10 @@ const cooldowns: Record<string, number> = {
   헤이드: 60,
   호드: 60,
   히로킨: 60,
+  엘디르: 60,
+  안나르엘디르: 60,
+  스쿨드: 60,
+  스카디: 60,
   수르트: 72,
   오딘: 72,
   최하층스네르: 72,
@@ -54,6 +58,7 @@ const cooldowns: Record<string, number> = {
   티르: 72,
   미미르: 72,
   이미르: 120,
+  에기르: 120,
 };
 
 const regionalBosses: Array<{ type: string; regions: Array<[string, string[]]> }> = [
@@ -97,6 +102,7 @@ const regionalBosses: Array<{ type: string; regions: Array<[string, string[]]> }
       ],
       ['아스가르드', ['발리', '노트', '샤무크', '스칼드메르', '그로아', '미미르']],
       ['니플하임', ['히로킨', '호드', '헤이드', '이미르']],
+      ['바나하임', ['엘디르', '안나르엘디르', '스쿨드', '스카디', '에기르']],
     ] as Array<[string, string[]]>,
   })),
 ];

@@ -149,6 +149,42 @@ describe('boss definition and schedule routes', () => {
     expect(deleted.statusCode).toBe(204);
   }, 15_000);
 
+  it('includes Vanaheim bosses once for new guilds, legacy clients, and after a reset', async () => {
+    const app = await createApp();
+    const owner = await createGuild(app, '바나하임 길드', 'vanaheimowner');
+    const vanaheimKeys = (['침공', '본섭'] as const).flatMap((type) =>
+      ['엘디르', '안나르엘디르', '스쿨드', '스카디', '에기르'].map((boss) => `${type}|${boss}`),
+    );
+    const listVanaheim = async (url: string) => {
+      const response = await app.inject({ method: 'GET', url, headers: auth(owner.token) });
+      expect(response.statusCode).toBe(200);
+      const body = response.json() as
+        | { data: Array<{ type: string; region: string; boss: string; cooldownHours: number }> }
+        | Array<{ type: string; region: string; boss: string; cooldownHours?: number }>;
+      const rows = Array.isArray(body) ? body : body.data;
+      return rows.filter((row) => row.region === '바나하임');
+    };
+
+    const v1Rows = await listVanaheim('/api/v1/bosses');
+    expect(v1Rows.map((row) => `${row.type}|${row.boss}`)).toEqual(vanaheimKeys);
+    expect(v1Rows.map((row) => row.cooldownHours)).toEqual([
+      60, 60, 60, 60, 120, 60, 60, 60, 60, 120,
+    ]);
+    expect(
+      (await listVanaheim('/api/custom-bosses')).map((row) => `${row.type}|${row.boss}`),
+    ).toEqual(vanaheimKeys);
+
+    const reset = await app.inject({
+      method: 'POST',
+      url: '/api/v1/bosses/reset',
+      headers: auth(owner.token),
+    });
+    expect(reset.statusCode).toBe(204);
+    expect((await listVanaheim('/api/v1/bosses')).map((row) => `${row.type}|${row.boss}`)).toEqual(
+      vanaheimKeys,
+    );
+  });
+
   it('saves schedules idempotently, returns both contracts, and keeps immutable occurrence history', async () => {
     const app = await createApp();
     const owner = await createGuild(app, '일정 저장 길드', 'scheduleowner');

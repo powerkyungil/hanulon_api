@@ -247,7 +247,7 @@ describe('boss control routes', () => {
         chapters: Array<{ chapter: string; bosses: Array<{ name: string; status: string }> }>;
       }
     ).chapters;
-    expect(initialChapters).toHaveLength(12);
+    expect(initialChapters).toHaveLength(13);
     expect(initialChapters[0]?.chapter).toBe('요툰하임');
     expect(initialChapters[0]?.bosses[0]).toEqual({ name: '파르바', status: 'NONE' });
 
@@ -283,6 +283,78 @@ describe('boss control routes', () => {
     expect(invalidTarget.statusCode).toBe(422);
     expect(invalidTarget.json()).toMatchObject({
       error: { code: 'BOSS_CONTROL_TARGET_INVALID' },
+    });
+  });
+
+  it('adds the Vanaheim chapter and Aegir without touching existing control states', async () => {
+    const app = await createApp();
+    const owner = await createGuild(app, '바나하임 통제 길드', 'vanaheimcontrolowner');
+    type Chapters = Array<{ chapter: string; bosses: Array<{ name: string; status: string }> }>;
+    const findChapter = (chapters: Chapters, name: string) =>
+      chapters.find((chapter) => chapter.chapter === name);
+    const putControl = (payload: { chapter: string; boss: string; status: string }) =>
+      app.inject({
+        method: 'PUT',
+        url: '/api/v1/notices/boss-controls',
+        headers: { authorization: `Bearer ${owner.token}` },
+        payload,
+      });
+
+    expect(
+      (await putControl({ chapter: '니플하임', boss: '헤이드', status: 'CONTROL' })).statusCode,
+    ).toBe(200);
+
+    const legacyChapters = (
+      (
+        await app.inject({
+          method: 'GET',
+          url: '/api/notices/boss-controls',
+          headers: { authorization: `Bearer ${owner.token}` },
+        })
+      ).json() as { chapters: Chapters }
+    ).chapters;
+    const chapterNames = legacyChapters.map((chapter) => chapter.chapter);
+    expect(chapterNames.indexOf('바나하임')).toBe(chapterNames.indexOf('니플하임') + 1);
+    expect(findChapter(legacyChapters, '바나하임')?.bosses).toEqual(
+      ['엘디르', '안나르엘디르', '스쿨드', '스카디'].map((name) => ({ name, status: 'NONE' })),
+    );
+    expect(findChapter(legacyChapters, '절대자')?.bosses.map((boss) => boss.name)).toEqual([
+      '티르',
+      '토르',
+      '오딘',
+      '수르트',
+      '미미르',
+      '이미르',
+      '에기르',
+    ]);
+
+    expect(
+      (await putControl({ chapter: '바나하임', boss: '스카디', status: 'ALLY_ONLY' })).statusCode,
+    ).toBe(200);
+    expect(
+      (await putControl({ chapter: '절대자', boss: '에기르', status: 'CONTROL' })).statusCode,
+    ).toBe(200);
+
+    const chapters = (
+      (
+        await app.inject({
+          method: 'GET',
+          url: '/api/v1/notices/boss-controls',
+          headers: { authorization: `Bearer ${owner.token}` },
+        })
+      ).json() as { data: { chapters: Chapters } }
+    ).data.chapters;
+    expect(findChapter(chapters, '바나하임')?.bosses).toContainEqual({
+      name: '스카디',
+      status: 'ALLY_ONLY',
+    });
+    expect(findChapter(chapters, '절대자')?.bosses).toContainEqual({
+      name: '에기르',
+      status: 'CONTROL',
+    });
+    expect(findChapter(chapters, '니플하임')?.bosses).toContainEqual({
+      name: '헤이드',
+      status: 'CONTROL',
     });
   });
 });
