@@ -21,6 +21,8 @@ const voteSchema = Type.Object({
   type: nameSchema,
   region: Type.String({ maxLength: 100 }),
   boss: nameSchema,
+  invasionServer: Type.Union([Type.Integer({ minimum: 1, maximum: 5 }), Type.Null()]),
+  invasionServerName: Type.Union([Type.String(), Type.Null()]),
   spawnTime: spawnTimeSchema,
   participants: Type.Array(participantSchema),
   participantCount: Type.Integer({ minimum: 0 }),

@@ -17,20 +17,28 @@ export interface BossSchedule {
   type: string;
   region: string;
   boss: string;
+  /** Invasion server slot (1..5) for invasion bosses, otherwise null. */
+  invasionServer: number | null;
+  invasionServerName: string | null;
   spawnTime: number;
   isMung: boolean;
 }
 
-export interface ScheduleInput {
-  bossDefinitionId?: number;
+export interface ScheduleKey {
   type: string;
   region: string;
   boss: string;
+  invasionServer?: number | null;
+}
+
+export interface ScheduleInput extends ScheduleKey {
+  bossDefinitionId?: number;
   spawnTime: number;
 }
 
 export interface ResolvedScheduleInput extends ScheduleInput {
   bossDefinitionId: number;
+  invasionServer: number | null;
 }
 
 export interface ParticipationToggleInput extends ScheduleInput {
@@ -42,6 +50,8 @@ export interface VoteOccurrence {
   type: string;
   region: string;
   boss: string;
+  invasionServer: number | null;
+  invasionServerName: string | null;
   spawnTime: number;
   isFixed: boolean;
   isHistory: boolean;

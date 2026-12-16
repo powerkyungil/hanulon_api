@@ -6,6 +6,8 @@ import { requestIdentity, resolveCharacterKey } from '../../shared/request-ident
 import { success } from '../../shared/http/response';
 import { BossesRepository } from '../bosses/bosses.repository';
 import { BossesService } from '../bosses/bosses.service';
+import { InvasionServersRepository } from '../invasion-servers/invasion-servers.repository';
+import { InvasionServersService } from '../invasion-servers/invasion-servers.service';
 import { SchedulesRepository } from '../schedules/schedules.repository';
 import { SchedulesService } from '../schedules/schedules.service';
 import { BossVotesRepository } from './boss-votes.repository';
@@ -53,6 +55,7 @@ export const registerBossVoteRoutes = async (
   const schedulesService = new SchedulesService(
     new SchedulesRepository(app.db),
     bossesService,
+    new InvasionServersService(new InvasionServersRepository(app.db)),
     retentionDays,
   );
   const service = new BossVotesService(new BossVotesRepository(app.db), schedulesService);

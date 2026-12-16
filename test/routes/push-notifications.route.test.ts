@@ -214,6 +214,64 @@ describe('push notification routes and dispatch', () => {
     ).toEqual({ count: 6 });
   }, 15_000);
 
+  it('notifies each invasion server separately with its server name', async () => {
+    const app = await createApp();
+    const owner = await createGuild(app, '침공 푸시 길드', 'invasionpushowner');
+    await registerToken(app, owner.token, 'fcm-token-invasion-owner-000001', 'invasion-phone');
+    app.db
+      .prepare("UPDATE invasion_servers SET name = '강글' WHERE guild_id = ? AND slot = 1")
+      .run(owner.guildId);
+    app.db
+      .prepare("INSERT INTO invasion_servers (guild_id, slot, name) VALUES (?, 2, '빵글')")
+      .run(owner.guildId);
+    const bossDefinitionId = Number(
+      app.db
+        .prepare(
+          `
+            INSERT INTO boss_definitions (guild_id, type, region, boss, cooldown_hours)
+            VALUES (?, '침공', '요툰하임', '파르바', 12)
+          `,
+        )
+        .run(owner.guildId).lastInsertRowid,
+    );
+    const baseNow = 2_000_000_000_000;
+    const spawnTime = baseNow + 300_000;
+    const insertSchedule = app.db.prepare(
+      `
+        INSERT INTO boss_schedules (
+          guild_id, boss_definition_id, invasion_server, spawn_time, created_by
+        )
+        VALUES (?, ?, ?, ?, ?)
+      `,
+    );
+    insertSchedule.run(owner.guildId, bossDefinitionId, 1, spawnTime, owner.userId);
+    insertSchedule.run(owner.guildId, bossDefinitionId, 2, spawnTime, owner.userId);
+
+    const sender = new RecordingSender();
+    const service = new BossPushDispatchService(
+      new PushNotificationsRepository(app.db),
+      sender,
+      90_000,
+    );
+    expect(await service.run(baseNow)).toMatchObject({ sent: 2, skipped: 0 });
+    expect(await service.run(baseNow)).toMatchObject({ sent: 0, skipped: 2 });
+    expect(sender.messages.map((message) => message.body).sort()).toEqual([
+      '[강글] 파르바 5분 후 출현합니다.',
+      '[빵글] 파르바 5분 후 출현합니다.',
+    ]);
+    expect(
+      sender.messages.map((message) => [
+        message.data.invasionServer,
+        message.data.invasionServerName,
+      ]),
+    ).toEqual(
+      expect.arrayContaining([
+        ['1', '강글'],
+        ['2', '빵글'],
+      ]),
+    );
+  }, 15_000);
+
   it('calculates fixed boss occurrences using Asia/Seoul weekdays and time', async () => {
     const app = await createApp();
     const owner = await createGuild(app, '고정 보스 푸시 길드', 'fixedpushowner');

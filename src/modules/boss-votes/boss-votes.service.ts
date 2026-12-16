@@ -1,5 +1,6 @@
 import { AppError } from '../../shared/errors/app-error';
 import { makeCharacterKey } from '../../shared/character-identity';
+import { scheduleVoteKey } from '../invasion-servers/invasion-servers.types';
 import { SchedulesService } from '../schedules/schedules.service';
 import { isGuildDungeon } from '../schedules/schedules.types';
 import { BossVotesRepository } from './boss-votes.repository';
@@ -138,6 +139,8 @@ export class BossVotesService {
         spawnTime: vote.spawnTime,
         type: vote.type,
         region: vote.region,
+        invasionServer: vote.invasionServer,
+        invasionServerName: vote.invasionServerName,
         isManual: vote.isManual,
         isBlessed: vote.isBlessed,
         participants: voteParticipants.map((participant) => ({ ...participant })),
@@ -204,10 +207,12 @@ export class BossVotesService {
     const baseVotes = [
       ...scheduled.map((occurrence) => ({
         id: occurrence.id,
-        voteKey: this.scheduleVoteKey(occurrence),
+        voteKey: scheduleVoteKey(occurrence),
         type: occurrence.type,
         region: occurrence.region,
         boss: occurrence.boss,
+        invasionServer: occurrence.invasionServer,
+        invasionServerName: occurrence.invasionServerName,
         spawnTime: occurrence.spawnTime,
         isBlessed: false,
         isManual: false,
@@ -220,6 +225,8 @@ export class BossVotesService {
         type: vote.type,
         region: vote.region,
         boss: vote.boss,
+        invasionServer: null,
+        invasionServerName: null,
         spawnTime: vote.spawnTime,
         isBlessed: vote.isBlessed,
         isManual: true,
@@ -414,14 +421,5 @@ export class BossVotesService {
       Date.UTC(seoul.getUTCFullYear(), seoul.getUTCMonth(), seoul.getUTCDate() + dayOffset) -
       9 * 3_600_000
     );
-  }
-
-  private scheduleVoteKey(vote: {
-    type: string;
-    region: string;
-    boss: string;
-    spawnTime: number;
-  }): string {
-    return `${vote.type}|${vote.region}|${vote.boss}|${vote.spawnTime}`;
   }
 }

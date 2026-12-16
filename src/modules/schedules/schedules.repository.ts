@@ -4,6 +4,10 @@ import { withTransaction } from '../../infrastructure/db/transaction';
 import { requireCharacterIdentity } from '../../shared/character-identity';
 import type { UserRole } from '../auth/auth.types';
 import {
+  fromStoredInvasionServer,
+  toStoredInvasionServer,
+} from '../invasion-servers/invasion-servers.types';
+import {
   GUILD_DUNGEON_KEY,
   type BossSchedule,
   type GuildDungeonInput,
@@ -28,9 +32,16 @@ interface ScheduleRow {
   type: string;
   region: string;
   boss: string;
+  invasion_server: number;
+  invasion_server_name: string | null;
   spawn_time: number;
   is_mung: number;
 }
+
+/** SQL expression matching scheduleVoteKey() for a schedule_history row. */
+const HISTORY_VOTE_KEY_SQL = `history.type
+  || CASE WHEN history.invasion_server > 1 THEN '#' || history.invasion_server ELSE '' END
+  || '|' || history.region || '|' || history.boss || '|' || history.spawn_time`;
 
 const mapSchedule = (row: ScheduleRow): BossSchedule => ({
   id: row.id,
@@ -38,6 +49,8 @@ const mapSchedule = (row: ScheduleRow): BossSchedule => ({
   type: row.type,
   region: row.region,
   boss: row.boss,
+  invasionServer: fromStoredInvasionServer(row.invasion_server),
+  invasionServerName: row.invasion_server_name,
   spawnTime: row.spawn_time,
   isMung: row.is_mung === 1,
 });
@@ -185,11 +198,15 @@ export class SchedulesRepository {
             bd.type,
             bd.region,
             bd.boss,
+            bs.invasion_server,
+            server.name AS invasion_server_name,
             bs.spawn_time,
             bs.is_mung
           FROM boss_schedules AS bs
           JOIN boss_definitions AS bd
             ON bd.id = bs.boss_definition_id AND bd.guild_id = bs.guild_id
+          LEFT JOIN invasion_servers AS server
+            ON server.guild_id = bs.guild_id AND server.slot = bs.invasion_server
           WHERE bs.guild_id = ?
           ORDER BY bs.spawn_time ASC, bs.id ASC
         `,
@@ -202,9 +219,16 @@ export class SchedulesRepository {
     return this.findAll(guildId).find((schedule) => schedule.id === scheduleId) ?? null;
   }
 
-  public findByDefinition(guildId: number, definitionId: number): BossSchedule | null {
+  public findByDefinition(
+    guildId: number,
+    definitionId: number,
+    invasionServer: number | null,
+  ): BossSchedule | null {
     return (
-      this.findAll(guildId).find((schedule) => schedule.bossDefinitionId === definitionId) ?? null
+      this.findAll(guildId).find(
+        (schedule) =>
+          schedule.bossDefinitionId === definitionId && schedule.invasionServer === invasionServer,
+      ) ?? null
     );
   }
 
@@ -212,8 +236,16 @@ export class SchedulesRepository {
     const rows = this.db
       .prepare(
         `
-          SELECT history.type, history.region, history.boss, history.spawn_time
+          SELECT
+            history.type,
+            history.region,
+            history.boss,
+            history.invasion_server,
+            server.name AS invasion_server_name,
+            history.spawn_time
           FROM schedule_history AS history
+          LEFT JOIN invasion_servers AS server
+            ON server.guild_id = history.guild_id AND server.slot = history.invasion_server
           WHERE history.guild_id = ?
             AND history.spawn_time BETWEEN ? AND ?
             AND (
@@ -229,15 +261,13 @@ export class SchedulesRepository {
                 SELECT 1
                 FROM boss_participants AS participant
                 WHERE participant.guild_id = history.guild_id
-                  AND participant.vote_key = history.type || '|' || history.region || '|'
-                    || history.boss || '|' || history.spawn_time
+                  AND participant.vote_key = ${HISTORY_VOTE_KEY_SQL}
               )
               OR EXISTS (
                 SELECT 1
                 FROM participation_states AS state
                 WHERE state.guild_id = history.guild_id
-                  AND state.vote_key = history.type || '|' || history.region || '|'
-                    || history.boss || '|' || history.spawn_time
+                  AND state.vote_key = ${HISTORY_VOTE_KEY_SQL}
               )
             )
           ORDER BY history.spawn_time ASC, history.id ASC
@@ -247,6 +277,8 @@ export class SchedulesRepository {
       type: string;
       region: string;
       boss: string;
+      invasion_server: number;
+      invasion_server_name: string | null;
       spawn_time: number;
     }>;
     return rows.map((row) => ({
@@ -254,6 +286,8 @@ export class SchedulesRepository {
       type: row.type,
       region: row.region,
       boss: row.boss,
+      invasionServer: fromStoredInvasionServer(row.invasion_server),
+      invasionServerName: row.invasion_server_name,
       spawnTime: row.spawn_time,
       isFixed: false,
       isHistory: true,
@@ -267,10 +301,11 @@ export class SchedulesRepository {
       });
       this.insertAudit(actor, null, 'SCHEDULES_SAVED', {
         count: inputs.length,
-        schedules: inputs.map(({ type, region, boss, spawnTime }) => ({
+        schedules: inputs.map(({ type, region, boss, invasionServer, spawnTime }) => ({
           type,
           region,
           boss,
+          invasionServer,
           spawnTime,
         })),
       });
@@ -289,6 +324,7 @@ export class SchedulesRepository {
         type: input.type,
         region: input.region,
         boss: input.boss,
+        invasionServer: input.invasionServer,
         spawnTime: input.spawnTime,
       });
       return scheduleId;
@@ -304,6 +340,7 @@ export class SchedulesRepository {
         type: schedule.type,
         region: schedule.region,
         boss: schedule.boss,
+        invasionServer: schedule.invasionServer,
         spawnTime: schedule.spawnTime,
       });
     });
@@ -485,27 +522,41 @@ export class SchedulesRepository {
     input: ResolvedScheduleInput,
     isMung: boolean,
   ): number {
+    const invasionServer = toStoredInvasionServer(input.invasionServer);
     this.db
-      .prepare('DELETE FROM boss_schedules WHERE guild_id = ? AND boss_definition_id = ?')
-      .run(actor.guildId, input.bossDefinitionId);
+      .prepare(
+        `
+          DELETE FROM boss_schedules
+          WHERE guild_id = ? AND boss_definition_id = ? AND invasion_server = ?
+        `,
+      )
+      .run(actor.guildId, input.bossDefinitionId, invasionServer);
     const result = this.db
       .prepare(
         `
           INSERT INTO boss_schedules (
-            guild_id, boss_definition_id, spawn_time, is_mung, created_by
+            guild_id, boss_definition_id, invasion_server, spawn_time, is_mung, created_by
           )
-          VALUES (?, ?, ?, ?, ?)
+          VALUES (?, ?, ?, ?, ?, ?)
         `,
       )
-      .run(actor.guildId, input.bossDefinitionId, input.spawnTime, isMung ? 1 : 0, actor.id);
+      .run(
+        actor.guildId,
+        input.bossDefinitionId,
+        invasionServer,
+        input.spawnTime,
+        isMung ? 1 : 0,
+        actor.id,
+      );
     this.db
       .prepare(
         `
           UPDATE schedule_history SET vote_hidden = 0
-          WHERE guild_id = ? AND type = ? AND region = ? AND boss = ? AND spawn_time = ?
+          WHERE guild_id = ? AND type = ? AND region = ? AND boss = ?
+            AND invasion_server = ? AND spawn_time = ?
         `,
       )
-      .run(actor.guildId, input.type, input.region, input.boss, input.spawnTime);
+      .run(actor.guildId, input.type, input.region, input.boss, invasionServer, input.spawnTime);
     return Number(result.lastInsertRowid);
   }
 

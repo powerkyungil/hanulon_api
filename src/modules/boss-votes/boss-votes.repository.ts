@@ -1,6 +1,7 @@
 import type Database from 'better-sqlite3';
 
 import { withTransaction } from '../../infrastructure/db/transaction';
+import { toStoredInvasionServer } from '../invasion-servers/invasion-servers.types';
 import { findCharacterIdentity, requireCharacterIdentity } from '../../shared/character-identity';
 import type { UserRole } from '../auth/auth.types';
 import type {
@@ -142,7 +143,14 @@ export class BossVotesRepository {
 
   public deleteScheduledVote(
     actor: VoteActor,
-    vote: { voteKey: string; type: string; region: string; boss: string; spawnTime: number },
+    vote: {
+      voteKey: string;
+      type: string;
+      region: string;
+      boss: string;
+      invasionServer: number | null;
+      spawnTime: number;
+    },
   ): void {
     withTransaction(this.db, () => {
       this.db
@@ -152,10 +160,18 @@ export class BossVotesRepository {
         .prepare(
           `
             DELETE FROM schedule_history
-            WHERE guild_id = ? AND type = ? AND region = ? AND boss = ? AND spawn_time = ?
+            WHERE guild_id = ? AND type = ? AND region = ? AND boss = ?
+              AND invasion_server = ? AND spawn_time = ?
           `,
         )
-        .run(actor.guildId, vote.type, vote.region, vote.boss, vote.spawnTime);
+        .run(
+          actor.guildId,
+          vote.type,
+          vote.region,
+          vote.boss,
+          toStoredInvasionServer(vote.invasionServer),
+          vote.spawnTime,
+        );
       this.db
         .prepare(
           `
@@ -175,6 +191,7 @@ export class BossVotesRepository {
         type: vote.type,
         region: vote.region,
         boss: vote.boss,
+        invasionServer: vote.invasionServer,
         spawnTime: vote.spawnTime,
       });
     });

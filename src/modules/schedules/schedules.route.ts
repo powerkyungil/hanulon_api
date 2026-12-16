@@ -6,6 +6,8 @@ import { requestIdentity, resolveCharacterKey } from '../../shared/request-ident
 import { success } from '../../shared/http/response';
 import { BossesRepository } from '../bosses/bosses.repository';
 import { BossesService } from '../bosses/bosses.service';
+import { InvasionServersRepository } from '../invasion-servers/invasion-servers.repository';
+import { InvasionServersService } from '../invasion-servers/invasion-servers.service';
 import { SchedulesRepository } from './schedules.repository';
 import {
   guildDungeonBodySchema,
@@ -69,6 +71,8 @@ const toLegacySchedule = (schedule: BossSchedule) => ({
   type: schedule.type,
   region: schedule.region,
   boss: schedule.boss,
+  invasionServer: schedule.invasionServer,
+  invasionServerName: schedule.invasionServerName,
   spawnTime: schedule.spawnTime,
   is_mung: schedule.isMung ? 1 : 0,
   isFixed: false as const,
@@ -80,6 +84,8 @@ const toV1Schedule = (schedule: BossSchedule) => ({
   type: schedule.type,
   region: schedule.region,
   boss: schedule.boss,
+  invasionServer: schedule.invasionServer,
+  invasionServerName: schedule.invasionServerName,
   spawnTime: schedule.spawnTime,
   isMung: schedule.isMung,
   isFixed: false as const,
@@ -92,6 +98,7 @@ export const registerScheduleRoutes = async (
   const service = new SchedulesService(
     new SchedulesRepository(app.db),
     new BossesService(new BossesRepository(app.db)),
+    new InvasionServersService(new InvasionServersRepository(app.db)),
     retentionDays,
   );
 
@@ -213,6 +220,7 @@ export const registerScheduleRoutes = async (
                   type: body.type,
                   region: body.region,
                   boss: body.boss,
+                  invasionServer: body.invasionServer,
                   spawnTime: (body as ScheduleMungBody).currentSpawnTime,
                 });
           return reply.send(

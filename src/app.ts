@@ -15,6 +15,7 @@ import { registerDeputyAccountRoutes } from './modules/deputy-accounts/deputy-ac
 import { registerDistributionRoutes } from './modules/distributions/distributions.route';
 import { registerGuildRoutes } from './modules/guild/guild.route';
 import { registerHealthRoutes } from './modules/health/health.route';
+import { registerInvasionServerRoutes } from './modules/invasion-servers/invasion-servers.route';
 import { registerMemberRoutes } from './modules/members/members.route';
 import { registerMemberDelegationRoutes } from './modules/member-delegations/member-delegations.route';
 import { registerNoticeRoutes } from './modules/notices/notices.route';
@@ -86,6 +87,7 @@ export const buildApp = async (
   await registerDeputyAccountRoutes(app);
   await registerDistributionRoutes(app);
   await registerGuildRoutes(app);
+  await registerInvasionServerRoutes(app);
   await registerMemberRoutes(app);
   await registerMemberDelegationRoutes(app);
   await registerNoticeRoutes(app);

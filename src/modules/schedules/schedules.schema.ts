@@ -1,12 +1,23 @@
 import { Type, type Static } from '@sinclair/typebox';
 
+import { invasionServerSlotSchema } from '../invasion-servers/invasion-servers.schema';
+
 const nameSchema = Type.String({ minLength: 1, maxLength: 100 });
 const spawnTimeSchema = Type.Integer({ minimum: 0, maximum: 8_640_000_000_000_000 });
+/** Invasion server slot; only for 침공 bosses, defaults to server 1 when omitted. */
+const invasionServerInputSchema = Type.Optional(
+  Type.Union([invasionServerSlotSchema, Type.Null()]),
+);
+const invasionServerFields = {
+  invasionServer: Type.Union([invasionServerSlotSchema, Type.Null()]),
+  invasionServerName: Type.Union([Type.String(), Type.Null()]),
+};
 const scheduleInputSchema = Type.Object(
   {
     type: nameSchema,
     region: nameSchema,
     boss: nameSchema,
+    invasionServer: invasionServerInputSchema,
     spawnTime: spawnTimeSchema,
   },
   { additionalProperties: false },
@@ -17,6 +28,7 @@ const v1ScheduleInputSchema = Type.Object(
     type: nameSchema,
     region: nameSchema,
     boss: nameSchema,
+    invasionServer: invasionServerInputSchema,
     spawnTime: spawnTimeSchema,
   },
   { additionalProperties: false },
@@ -28,6 +40,7 @@ const v1ScheduleSchema = Type.Object({
   type: nameSchema,
   region: nameSchema,
   boss: nameSchema,
+  ...invasionServerFields,
   spawnTime: spawnTimeSchema,
   isMung: Type.Boolean(),
   isFixed: Type.Literal(false),
@@ -38,6 +51,7 @@ const legacyScheduleSchema = Type.Object({
   type: nameSchema,
   region: nameSchema,
   boss: nameSchema,
+  ...invasionServerFields,
   spawnTime: spawnTimeSchema,
   is_mung: Type.Integer({ minimum: 0, maximum: 1 }),
   isFixed: Type.Literal(false),
@@ -52,7 +66,12 @@ export const v1ScheduleListBodySchema = Type.Object(
   { additionalProperties: false },
 );
 export const scheduleKeyBodySchema = Type.Object(
-  { type: nameSchema, region: nameSchema, boss: nameSchema },
+  {
+    type: nameSchema,
+    region: nameSchema,
+    boss: nameSchema,
+    invasionServer: invasionServerInputSchema,
+  },
   { additionalProperties: false },
 );
 export const scheduleMungBodySchema = Type.Object(
@@ -60,6 +79,7 @@ export const scheduleMungBodySchema = Type.Object(
     type: nameSchema,
     region: nameSchema,
     boss: nameSchema,
+    invasionServer: invasionServerInputSchema,
     currentSpawnTime: spawnTimeSchema,
   },
   { additionalProperties: false },
@@ -76,6 +96,7 @@ export const participationToggleBodySchema = Type.Object(
   {
     type: nameSchema,
     region: nameSchema,
+    invasionServer: invasionServerInputSchema,
     spawnTime: spawnTimeSchema,
     characterKey: Type.Optional(Type.String({ pattern: '^(MAIN|ALTERNATE):[1-9]\\d*$' })),
   },

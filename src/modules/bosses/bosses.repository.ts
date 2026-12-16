@@ -147,21 +147,31 @@ export class BossesRepository {
         const keptIds = new Set<number>();
         const schedules = this.db
           .prepare(
-            `SELECT id, boss_definition_id FROM boss_schedules
+            `SELECT id, boss_definition_id, invasion_server FROM boss_schedules
            WHERE guild_id = ? ORDER BY created_at DESC, id DESC`,
           )
-          .all(guildId) as Array<{ id: number; boss_definition_id: number }>;
-        // The first schedule encountered for a key is the last registered one.
+          .all(guildId) as Array<{
+          id: number;
+          boss_definition_id: number;
+          invasion_server: number;
+        }>;
+        // The first schedule encountered for a key and invasion server is the
+        // last registered one. Each invasion server keeps its own current schedule.
         const rowsById = new Map(rows.map((row) => [row.id, row]));
-        const latestScheduleByKey = new Map<string, (typeof schedules)[number]>();
+        const latestSchedulesByKey = new Map<string, Map<number, (typeof schedules)[number]>>();
         for (const schedule of schedules) {
           const row = rowsById.get(schedule.boss_definition_id);
           if (!row) continue;
           const key = catalogKey({ ...row, timeText: row.time_text });
-          if (!latestScheduleByKey.has(key)) latestScheduleByKey.set(key, schedule);
+          const byServer = latestSchedulesByKey.get(key) ?? new Map();
+          if (!byServer.has(schedule.invasion_server)) {
+            byServer.set(schedule.invasion_server, schedule);
+          }
+          latestSchedulesByKey.set(key, byServer);
         }
         const removeCurrentSchedule = this.db.prepare(
-          'DELETE FROM boss_schedules WHERE guild_id = ? AND boss_definition_id = ?',
+          `DELETE FROM boss_schedules
+           WHERE guild_id = ? AND boss_definition_id = ? AND invasion_server = ?`,
         );
         const moveCurrentSchedule = this.db.prepare(
           'UPDATE boss_schedules SET boss_definition_id = ? WHERE guild_id = ? AND id = ?',
@@ -188,11 +198,11 @@ export class BossesRepository {
             return;
           }
           keptIds.add(existing.id);
-          const latestSchedule = latestScheduleByKey.get(key);
-          if (latestSchedule && latestSchedule.boss_definition_id !== existing.id) {
-            removeCurrentSchedule.run(guildId, existing.id);
+          latestSchedulesByKey.get(key)?.forEach((latestSchedule) => {
+            if (latestSchedule.boss_definition_id === existing.id) return;
+            removeCurrentSchedule.run(guildId, existing.id, latestSchedule.invasion_server);
             moveCurrentSchedule.run(existing.id, guildId, latestSchedule.id);
-          }
+          });
           if (
             existing.cooldown_hours !== definition.cooldownHours ||
             existing.time_text !== definition.timeText ||

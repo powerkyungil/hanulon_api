@@ -29,6 +29,8 @@ interface CandidateRow {
   type: string;
   region: string;
   boss: string;
+  invasion_server: number;
+  invasion_server_name: string | null;
   spawn_time: number;
   user_id: number;
   device_token_id: number;
@@ -124,6 +126,8 @@ export class PushNotificationsRepository {
             bd.type,
             bd.region,
             bd.boss,
+            bs.invasion_server,
+            server.name AS invasion_server_name,
             bs.spawn_time,
             u.id AS user_id,
             pdt.id AS device_token_id,
@@ -132,6 +136,8 @@ export class PushNotificationsRepository {
           FROM boss_schedules AS bs
           JOIN boss_definitions AS bd
             ON bd.id = bs.boss_definition_id AND bd.guild_id = bs.guild_id
+          LEFT JOIN invasion_servers AS server
+            ON server.guild_id = bs.guild_id AND server.slot = bs.invasion_server
           JOIN users AS u
             ON u.guild_id = bs.guild_id AND u.is_active = 1
           JOIN push_device_tokens AS pdt
@@ -161,6 +167,8 @@ export class PushNotificationsRepository {
             bd.type,
             bd.region,
             bd.boss,
+            0 AS invasion_server,
+            NULL AS invasion_server_name,
             0 AS spawn_time,
             bd.time_text,
             bd.days,
@@ -245,6 +253,8 @@ export class PushNotificationsRepository {
       type: row.type,
       region: row.region,
       boss: row.boss,
+      invasionServer: row.invasion_server,
+      invasionServerName: row.invasion_server_name,
       spawnTime: row.spawn_time,
       leadSeconds,
       userId: row.user_id,
@@ -260,14 +270,15 @@ export class PushNotificationsRepository {
         .prepare(
           `
             INSERT OR IGNORE INTO push_delivery_history (
-              guild_id, boss_definition_id, schedule_id, spawn_time, lead_seconds,
-              user_id, device_token_id, device_key, status, claim_expires_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PROCESSING', ?)
+              guild_id, boss_definition_id, invasion_server, schedule_id, spawn_time,
+              lead_seconds, user_id, device_token_id, device_key, status, claim_expires_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PROCESSING', ?)
           `,
         )
         .run(
           candidate.guildId,
           candidate.bossDefinitionId,
+          candidate.invasionServer,
           candidate.scheduleId,
           candidate.spawnTime,
           candidate.leadSeconds,
@@ -286,6 +297,7 @@ export class PushNotificationsRepository {
                 updated_at = CURRENT_TIMESTAMP
             WHERE guild_id = ?
               AND boss_definition_id = ?
+              AND invasion_server = ?
               AND spawn_time = ?
               AND lead_seconds = ?
               AND device_key = ?
@@ -299,6 +311,7 @@ export class PushNotificationsRepository {
           nowMs + leaseMs,
           candidate.guildId,
           candidate.bossDefinitionId,
+          candidate.invasionServer,
           candidate.spawnTime,
           candidate.leadSeconds,
           candidate.deviceKey,
@@ -364,8 +377,8 @@ export class PushNotificationsRepository {
           UPDATE push_delivery_history
           SET status = ?, sent_at = ?, next_retry_at = ?, last_error_code = ?,
               claim_expires_at = NULL, updated_at = CURRENT_TIMESTAMP
-          WHERE guild_id = ? AND boss_definition_id = ? AND spawn_time = ?
-            AND lead_seconds = ? AND device_key = ?
+          WHERE guild_id = ? AND boss_definition_id = ? AND invasion_server = ?
+            AND spawn_time = ? AND lead_seconds = ? AND device_key = ?
         `,
       )
       .run(
@@ -375,6 +388,7 @@ export class PushNotificationsRepository {
         errorCode,
         candidate.guildId,
         candidate.bossDefinitionId,
+        candidate.invasionServer,
         candidate.spawnTime,
         candidate.leadSeconds,
         candidate.deviceKey,

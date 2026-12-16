@@ -1,6 +1,8 @@
 import { AppError } from '../../shared/errors/app-error';
 import type { BossDefinition } from '../bosses/bosses.types';
 import { BossesService } from '../bosses/bosses.service';
+import { InvasionServersService } from '../invasion-servers/invasion-servers.service';
+import { scheduleVoteKey } from '../invasion-servers/invasion-servers.types';
 import { SchedulesRepository } from './schedules.repository';
 import {
   GUILD_DUNGEON_KEY,
@@ -12,6 +14,7 @@ import {
   type ResolvedScheduleInput,
   type ScheduleActor,
   type ScheduleInput,
+  type ScheduleKey,
   type VoteOccurrence,
 } from './schedules.types';
 
@@ -23,6 +26,7 @@ export class SchedulesService {
   public constructor(
     private readonly repository: SchedulesRepository,
     private readonly bossesService: BossesService,
+    private readonly invasionServersService: InvasionServersService,
     private readonly retentionDays: number,
   ) {}
 
@@ -50,21 +54,22 @@ export class SchedulesService {
     if (inputs.length === 0) {
       throw new AppError('SCHEDULE_LIST_EMPTY', '등록할 일정을 하나 이상 전달해 주세요.', 422);
     }
-    const keys = inputs.map((input) => `${input.type}|${input.region}|${input.boss}`);
+    const resolved = inputs.map((input) => this.resolveInput(guildId, input));
+    const keys = resolved.map((input) => `${input.bossDefinitionId}|${input.invasionServer ?? 0}`);
     if (new Set(keys).size !== keys.length) {
       throw new AppError('SCHEDULE_DUPLICATED', '같은 보스 일정이 중복되어 있습니다.', 409);
     }
-    const resolved = inputs.map((input) => this.resolveInput(guildId, input));
     this.repository.saveMany(actor, resolved);
   }
 
-  public cut(userId: number, guildId: number, key: Omit<ScheduleInput, 'spawnTime'>): number {
+  public cut(userId: number, guildId: number, key: ScheduleKey): number {
     const actor = this.requireActiveActor(userId, guildId);
     const definition = this.requireCooldownDefinition(guildId, key);
+    const invasionServer = this.resolveInvasionServer(guildId, definition.type, key);
     const spawnTime = Date.now() + Math.round(definition.cooldownHours * 3_600_000);
     this.repository.replaceForAction(
       actor,
-      { ...key, bossDefinitionId: definition.id, spawnTime },
+      { ...key, bossDefinitionId: definition.id, invasionServer, spawnTime },
       false,
       'SCHEDULE_CUT',
     );
@@ -75,7 +80,8 @@ export class SchedulesService {
     const actor = this.requireActiveActor(userId, guildId);
     this.validateInput(input);
     const definition = this.requireCooldownDefinition(guildId, input);
-    const current = this.repository.findByDefinition(guildId, definition.id);
+    const invasionServer = this.resolveInvasionServer(guildId, definition.type, input);
+    const current = this.repository.findByDefinition(guildId, definition.id, invasionServer);
     if (!current || current.spawnTime !== input.spawnTime) {
       throw new AppError(
         'SCHEDULE_CURRENT_SPAWN_MISMATCH',
@@ -86,7 +92,7 @@ export class SchedulesService {
     const nextSpawn = current.spawnTime + Math.round(definition.cooldownHours * 3_600_000);
     this.repository.replaceForAction(
       actor,
-      { ...input, bossDefinitionId: definition.id, spawnTime: nextSpawn },
+      { ...input, bossDefinitionId: definition.id, invasionServer, spawnTime: nextSpawn },
       true,
       'SCHEDULE_MUNG',
     );
@@ -195,6 +201,8 @@ export class SchedulesService {
         type: schedule.type,
         region: schedule.region,
         boss: schedule.boss,
+        invasionServer: schedule.invasionServer,
+        invasionServerName: schedule.invasionServerName,
         spawnTime: schedule.spawnTime,
         isFixed: false,
         isHistory: false,
@@ -244,16 +252,19 @@ export class SchedulesService {
   ): boolean {
     const actor = this.requireActiveActor(userId, guildId);
     this.validateInput(input);
+    const invasionServer = this.resolveInvasionServer(guildId, input.type, input);
     const definition = this.bossesService
       .getDefinitionsByKey(guildId, input)
-      .find((candidate) => this.occurrenceExists(guildId, candidate, input.spawnTime));
+      .find((candidate) =>
+        this.occurrenceExists(guildId, candidate, invasionServer, input.spawnTime),
+      );
     if (!definition) {
       throw new AppError('SCHEDULE_NOT_FOUND', '참여할 보스 일정을 찾을 수 없습니다.', 404);
     }
     if (!this.repository.findTargetDefinitionIds(guildId).includes(definition.id)) {
       throw new AppError('PARTICIPATION_NOT_TARGET', '참여 대상 보스가 아닙니다.', 403);
     }
-    const voteKey = `${input.type}|${input.region}|${input.boss}|${input.spawnTime}`;
+    const voteKey = scheduleVoteKey({ ...input, invasionServer });
     if (this.repository.isVoteClosed(guildId, voteKey)) {
       throw new AppError('PARTICIPATION_CLOSED', '참여가 마감된 일정입니다.', 409);
     }
@@ -284,7 +295,15 @@ export class SchedulesService {
         422,
       );
     }
-    return { ...input, bossDefinitionId: definition.id };
+    return {
+      ...input,
+      bossDefinitionId: definition.id,
+      invasionServer: this.resolveInvasionServer(guildId, definition.type, input),
+    };
+  }
+
+  private resolveInvasionServer(guildId: number, type: string, key: ScheduleKey): number | null {
+    return this.invasionServersService.resolveScheduleServer(guildId, type, key.invasionServer);
   }
 
   private requireCooldownDefinition(
@@ -302,10 +321,14 @@ export class SchedulesService {
   private occurrenceExists(
     guildId: number,
     definition: BossDefinition,
+    invasionServer: number | null,
     spawnTime: number,
   ): boolean {
     if (definition.type !== '고정') {
-      return this.repository.findByDefinition(guildId, definition.id)?.spawnTime === spawnTime;
+      return (
+        this.repository.findByDefinition(guildId, definition.id, invasionServer)?.spawnTime ===
+        spawnTime
+      );
     }
     if (isGuildDungeon(definition)) {
       return this.buildGuildDungeonOccurrences(guildId, spawnTime, spawnTime).length > 0;
@@ -376,6 +399,8 @@ export class SchedulesService {
           type: definition.type,
           region: definition.region,
           boss: definition.boss,
+          invasionServer: null,
+          invasionServerName: null,
           spawnTime,
           isFixed: true,
           isHistory: false,
@@ -385,13 +410,8 @@ export class SchedulesService {
     return occurrences;
   }
 
-  private voteKey(occurrence: {
-    type: string;
-    region: string;
-    boss: string;
-    spawnTime: number;
-  }): string {
-    return `${occurrence.type}|${occurrence.region}|${occurrence.boss}|${occurrence.spawnTime}`;
+  private voteKey(occurrence: VoteOccurrence): string {
+    return scheduleVoteKey(occurrence);
   }
 
   private bossKey(definition: { type: string; region: string; boss: string }): string {
