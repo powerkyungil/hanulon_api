@@ -104,7 +104,11 @@ export class BossPushDispatchService {
   }
 
   private toMessage(candidate: BossPushCandidate): PushMessage {
-    const prefix = candidate.type ? `[${candidate.type}] ` : '';
+    const label =
+      candidate.invasionServer > 0
+        ? (candidate.invasionServerName ?? `${candidate.type}${candidate.invasionServer}`)
+        : candidate.type;
+    const prefix = label ? `[${label}] ` : '';
     const timing =
       candidate.leadSeconds === 0
         ? '출현 시간입니다.'
@@ -123,6 +127,7 @@ export class BossPushDispatchService {
           'boss',
           candidate.guildId,
           candidate.bossDefinitionId,
+          ...(candidate.invasionServer > 1 ? [`s${candidate.invasionServer}`] : []),
           candidate.spawnTime,
           candidate.leadSeconds,
         ].join(':'),
@@ -131,6 +136,8 @@ export class BossPushDispatchService {
         bossDefinitionId: String(candidate.bossDefinitionId),
         bossType: candidate.type,
         region: candidate.region,
+        invasionServer: candidate.invasionServer > 0 ? String(candidate.invasionServer) : '',
+        invasionServerName: candidate.invasionServerName ?? '',
         boss: candidate.boss,
         spawnTime: String(candidate.spawnTime),
         leadSeconds: String(candidate.leadSeconds),

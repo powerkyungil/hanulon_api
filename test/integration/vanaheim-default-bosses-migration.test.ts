@@ -47,13 +47,14 @@ const createLegacyDatabase = () => {
     );
     runMigrations(db, directory);
   };
+  // Applies the catalog sync migration and every later migration the current
+  // repositories depend on.
   const applyCatalogSyncMigration = () => {
-    copyFileSync(
-      join(MIGRATION_DIRECTORY, CATALOG_SYNC_MIGRATION),
-      join(directory, CATALOG_SYNC_MIGRATION),
-    );
-    const dungeonMigration = '033_guild_dungeon_schedules.sql';
-    copyFileSync(join(MIGRATION_DIRECTORY, dungeonMigration), join(directory, dungeonMigration));
+    readdirSync(MIGRATION_DIRECTORY)
+      .filter((fileName) => fileName.endsWith('.sql') && fileName >= CATALOG_SYNC_MIGRATION)
+      .forEach((fileName) =>
+        copyFileSync(join(MIGRATION_DIRECTORY, fileName), join(directory, fileName)),
+      );
     runMigrations(db, directory);
   };
   return { db, directory, applyVanaheimMigration, applyCatalogSyncMigration };

@@ -53,6 +53,9 @@ export interface VoteBoss {
   type: string;
   region: string;
   boss: string;
+  /** Invasion server slot of a scheduled invasion vote, otherwise null. */
+  invasionServer: number | null;
+  invasionServerName: string | null;
   spawnTime: number;
   participants: VoteParticipant[];
   participantCount: number;
@@ -71,6 +74,8 @@ export interface VoteStatisticsBoss {
   spawnTime: number;
   type: string;
   region: string;
+  invasionServer: number | null;
+  invasionServerName: string | null;
   isManual: boolean;
   isBlessed: boolean;
   participants: Array<VoteParticipant & { joinedAt: string }>;

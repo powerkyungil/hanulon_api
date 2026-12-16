@@ -57,6 +57,7 @@ const isRestrictedPrincipalRouteAllowed = (method: string, rawUrl: string): bool
 
   if (path === '/api/v1/schedules' || path === '/api/schedules') return method === 'GET';
   if (path === '/api/v1/bosses') return method === 'GET';
+  if (path === '/api/v1/invasion-servers') return method === 'GET';
   if (
     path === '/api/v1/participants' ||
     path === '/api/participants' ||

@@ -189,6 +189,7 @@ modules/schedules/
 | `guild`              | 길드명, 운영 정책, 서버 시간          | guild_settings                                            |
 | `members`            | 길드원 목록, 역할, 프로필             | users, characters                                         |
 | `bosses`             | 서버 고정 보스 목록, 길드별 동기화    | boss_definitions, boss_catalog_sync_state                 |
+| `invasion-servers`   | 길드별 침공 서버(최대 5개) 이름 관리  | invasion_servers, invasion_server_audit_logs              |
 | `schedules`          | 현재 일정, 컷·멍, 길드별 길던 설정   | boss_schedules, schedule_history, guild_dungeon_schedule_revisions |
 | `boss-votes`         | 투표 이벤트, 참여자, 마감·삭제, 통계  | vote_events, vote_participants, vote_states, vote_history |
 | `notices`            | 규칙, 가격표, 보스 통제               | notice_rules, price_guides, price_items, boss_controls    |
@@ -306,6 +307,8 @@ modules/schedules/
 /api/v1/bosses/:id            (409 BOSS_CATALOG_MANAGED)
 /api/v1/bosses/order          (409 BOSS_CATALOG_MANAGED)
 /api/v1/bosses/reset          (409 BOSS_CATALOG_MANAGED)
+/api/v1/invasion-servers
+/api/v1/invasion-servers/:slot
 /api/v1/schedules
 /api/v1/schedules/:id
 /api/v1/schedules/cut
@@ -397,7 +400,7 @@ modules/schedules/
 - 길드별 `boss_definitions` row는 일정이 ID로 참조하므로 유지하고, 서버가 기준 목록과 동기화한다. 기준 목록의 해시(`BOSS_CATALOG_VERSION`)와 길드별 마지막 동기화 버전이 다를 때만 동기화하며, 서버 시작 시 전체 길드를, 보스 정의를 읽는 요청마다 해당 길드의 버전을 확인한다.
 - 카탈로그 `4dcb50fa455ef3f4`는 침공·본섭 니플하임의 헤이드와 이미르 사이에 프레이(60시간)를 포함하고, 매주 월요일 21:30:00(Asia/Seoul)에 열리는 공통 고정 일정 `길드 쟁탈전`을 포함한다. 기존 프레이는 같은 키의 보스 정의 ID를 유지하고 쿨타임을 60시간으로 맞춘다.
 - 동기화는 `(type, region, boss)`(고정 일정은 시각까지 포함)로 기존 row를 찾고 가장 작은 ID를 유지한다. 쿨타임·시각·요일·색상·순서를 서버 값으로 갱신하고, 없는 보스는 추가한다. 목록에 없는 정의의 현재 일정은 cascade로 삭제된다. 같은 키의 중복 정의에 연결된 현재 일정 중 가장 최근 등록한 일정(`created_at DESC, id DESC`)은 필요하면 보존 정의로 옮겨 일정 ID와 등록 정보를 유지하고, 나머지 현재 일정과 중복 정의는 삭제한다. `schedule_history`, 투표, 참여 대상은 유지한다.
-- 일정 일괄 등록은 같은 보스 정의의 현재 일정을 교체하고 동일 요청 재시도 시 현재 일정과 이력이 중복되지 않는다.
+- 일정 일괄 등록은 같은 보스 정의·침공 서버의 현재 일정을 교체하고 동일 요청 재시도 시 현재 일정과 이력이 중복되지 않는다.
 - Web·Flutter는 보스 정의와 서버 시각으로 고정 회차를 생성한다. `GET /api/v1/bosses`와 `GET /api/custom-bosses`는 설정된 길드에만 `고정|공통|길던` 정의를 추가한다. 해당 정의의 `effectiveAt`은 현재 설정 적용 시작 epoch milliseconds다. 클라이언트는 이 값보다 이른 회차를 현재 규칙으로 생성하지 않는다. 고정 일정은 `boss_schedules`에 저장하지 않는다.
 - 길던의 요일·시각을 변경하면 저장 시각을 지난 첫 해당 요일·시각부터 새 규칙으로 출현한다. 이미 지난 회차는 당시 규칙으로 투표 키를 복원한다. 설정 변경은 참여 대상이나 기존 투표·참여를 수정하지 않는다. 참여 대상으로 지정된 길던은 투표와 통계에 포함되며, 이후 참여 대상에서 빠져도 참여 또는 상태 기록이 있는 과거 회차는 유지한다. 과거 길던의 마감된 투표도 통계에 포함하며, 명시적으로 삭제된 투표에는 기존 삭제 정책을 적용한다.
 - 컷은 서버 현재 시각에 서버 보스 정의의 쿨타임을 더하고, 멍은 요청 시각이 DB의 현재 일정과 일치할 때만 그 시각에 쿨타임을 더한다.
@@ -419,12 +422,26 @@ modules/schedules/
 
 요일은 월요일 1부터 일요일 7까지이고, 시각은 한국 시각의 `HH:mm:ss`다. 응답 예시는 `{"data":{"id":105,"dayOfWeek":1,"timeText":"21:30:00","effectiveAt":1796641200001}}`이다. 길드는 인증 세션에서 확인한다. 미인증·비활성 계정은 `401 UNAUTHORIZED`, 관리 권한이 없는 길드원의 PUT은 `403 FORBIDDEN`, 부주 제한 세션은 `403 DEPUTY_FEATURE_FORBIDDEN`, 입력 오류는 `400 VALIDATION_ERROR`다. 확정된 운영 흐름은 최초 설정과 수정으로 구성되므로 해제 API는 제공하지 않는다.
 
+침공 서버 API는 다음 정책을 사용한다.
+
+- 길드는 침공 서버를 1~5개 운영한다. 서버는 번호(`slot`, 1~5)와 이름(`name`)으로 구성하며, 일정·이력·투표는 번호로 연결하므로 이름을 바꿔도 기존 기록이 유지된다.
+- 1번 서버는 모든 길드에 항상 존재한다. 기존 길드는 migration이, 신규 길드는 `guilds` insert trigger가 `침공1` 이름으로 만든다. 1번은 이름만 바꿀 수 있고 삭제하면 `409 INVASION_SERVER_DEFAULT_REQUIRED`다.
+- `GET /api/v1/invasion-servers`는 모든 활성 길드원과 부주 세션이 조회할 수 있다. 응답은 `{ data: [{ slot, name }] }`이며 번호 오름차순이다.
+- `POST /api/v1/invasion-servers` `{ name }`은 비어 있는 가장 작은 번호에 서버를 추가하고 `201 { data: { slot, name } }`을 반환한다. 5개가 모두 있으면 `409 INVASION_SERVER_LIMIT`다.
+- `PATCH /api/v1/invasion-servers/:slot` `{ name }`은 이름을 바꾸고 `200 { data: { slot, name } }`을 반환한다. 없는 번호는 `404 INVASION_SERVER_NOT_FOUND`다.
+- `DELETE /api/v1/invasion-servers/:slot`은 서버와 그 서버의 현재 일정만 삭제하고 `204`를 반환한다. `schedule_history`, voteKey, 참여자, 투표 상태는 유지하며 투표 응답의 `invasionServerName`은 `null`이 된다. 삭제한 번호는 다음 추가 때 다시 사용한다.
+- 추가·이름 변경·삭제는 `MASTER`와 `ADMIN`만 수행하며 `invasion_server_audit_logs`에 기록한다. 이름은 앞뒤 공백을 제거한 1~20자이며 `|`를 허용하지 않고(`422 INVASION_SERVER_NAME_INVALID`), 같은 길드 안에서 중복될 수 없다(`409 INVASION_SERVER_NAME_DUPLICATED`).
+- 일정 등록·컷·멍·참여 토글 요청은 선택 필드 `invasionServer`(1~5 또는 `null`)를 받는다. `침공` 보스에서 생략하면 1번 서버로 처리해 서버 선택이 없는 기존 클라이언트도 동작한다. 없는 서버는 `404 INVASION_SERVER_NOT_FOUND`, `침공`이 아닌 보스에 서버를 지정하면 `422 INVASION_SERVER_NOT_ALLOWED`다.
+- 같은 침공 보스도 서버마다 현재 일정을 하나씩 가진다. 일정·투표 응답은 `invasionServer`(침공이 아니면 `null`)와 `invasionServerName`을 포함한다.
+- 일정 투표 voteKey의 유형 부분은 1번 서버와 침공 외 보스에서 기존과 같은 `type`이고, 2~5번 서버는 `침공#<slot>`이다. 예: `침공#2|요툰하임|파르바|1786406400000`. 기존 침공 voteKey·참여·마감 상태는 1번 서버 소속으로 그대로 유지된다.
+- 참여 대상(`participation_targets`)은 보스 단위로 지정하므로 한 침공 보스를 대상으로 지정하면 모든 침공 서버의 해당 보스 일정이 참여 대상이 된다.
+
 FCM 푸시 API와 보스 일정 알림은 다음 정책을 사용한다.
 
 - 활성 로그인 사용자는 `PUT /api/v1/push-tokens`로 Android FCM 토큰을 등록하거나 갱신하고 `DELETE /api/v1/push-tokens`로 본인 토큰을 삭제한다.
 - 동일 FCM 토큰은 서버 전체에서 한 사용자에게만 속한다. 동일 기기의 토큰이 refresh되면 `(user_id, device_id)` 기준 기존 토큰을 새 토큰으로 교체하고, 다른 계정 로그인 시 토큰 소유권을 현재 사용자로 이전한다.
 - cron은 현재 `boss_schedules`와 서울 시간 기준 요일·시각으로 계산한 고정 일정의 출현 5분 전, 1분 전, 출현 시점에 해당 길드의 모든 활성 사용자 기기로 FCM HTTP v1 메시지를 발송한다.
-- `(guild_id, boss_definition_id, spawn_time, lead_seconds, device_key)` 고유 키와 `PROCESSING/SENT/FAILED` 발송 이력으로 cron 중복 실행, 토큰 refresh와 일정 row 교체에 따른 중복 발송을 차단한다.
+- `(guild_id, boss_definition_id, invasion_server, spawn_time, lead_seconds, device_key)` 고유 키와 `PROCESSING/SENT/FAILED` 발송 이력으로 cron 중복 실행, 토큰 refresh와 일정 row 교체에 따른 중복 발송을 차단한다.
 - 외부 FCM 호출은 SQLite transaction 밖에서 실행한다. claim lease가 만료된 작업과 일시 실패만 재시도하며 `UNREGISTERED` 토큰은 자동 삭제한다.
 - 서비스 계정 JSON은 `FCM_SERVICE_ACCOUNT_JSON` 또는 저장소 밖 `FCM_SERVICE_ACCOUNT_FILE`로만 주입한다. 키 원문·FCM 토큰·Authorization header는 응답과 로그에 남기지 않는다.
 
@@ -437,7 +454,7 @@ FCM 푸시 API와 보스 일정 알림은 다음 정책을 사용한다.
 - 투표 참여는 활성 길드원 모두 토글할 수 있고 `(guild_id, vote_key, user_id)` 기본키와 transaction으로 중복을 방지한다.
 - 요청의 `voteKey`, 보스명, 출현 시각은 서버가 구성한 실제 투표 occurrence와 모두 일치해야 한다.
 - `INACTIVE` 투표는 목록에 마감 상태로 반환하고 참여를 차단하며 `DELETED` 투표는 목록에서 제외한다.
-- `DELETE /api/v1/boss-votes/:voteKey`는 `MASTER`와 `ADMIN`만 호출할 수 있다. 일정 투표는 `type|region|boss|spawnTime`, 수동 투표는 `manual|<id>`인 정확한 voteKey로 식별한다. 요청 body는 없고 성공은 `204 No Content`, 존재하지 않거나 다른 길드의 투표는 `BOSS_VOTE_NOT_FOUND`(404), 권한 부족은 `FORBIDDEN`(403)이다.
+- `DELETE /api/v1/boss-votes/:voteKey`는 `MASTER`와 `ADMIN`만 호출할 수 있다. 일정 투표는 `type|region|boss|spawnTime`(침공 2~5번 서버는 type 자리에 `침공#<slot>`), 수동 투표는 `manual|<id>`인 정확한 voteKey로 식별한다. 요청 body는 없고 성공은 `204 No Content`, 존재하지 않거나 다른 길드의 투표는 `BOSS_VOTE_NOT_FOUND`(404), 권한 부족은 `FORBIDDEN`(403)이다.
 - 직접 삭제는 해당 voteKey의 참여 행만 삭제하고 투표 삭제 이력을 남긴다. 일정 투표는 현재 일정 또는 고정 일정에서 다시 노출되지 않도록 해당 voteKey를 `DELETED` 상태로 남기며, 다른 voteKey와 일정 row에는 영향을 주지 않는다. 수동 투표는 정확한 수동 이벤트 row와 연결 참여·상태를 삭제한다.
 - 참여자는 소유 회원 ID와 캐릭터 종류, 캐릭터명 스냅샷으로 저장한다. 행위자 계정 종류·ID·닉네임도 기록해 타인의 캐릭터를 대신 투표한 사람을 목록에서 식별할 수 있게 한다. 현재 로그인 사용자의 `joined`는 본인 또는 부주의 선택 캐릭터 키로 계산한다.
 - `GET /api/v1/boss-votes`는 선택적 `characterKey` query를 받아 해당 캐릭터의 `joined` 상태를 계산한다. 참여 mutation의 body에도 같은 키를 사용할 수 있으며 부주는 토큰에 설정된 캐릭터 키만 사용할 수 있다.
@@ -690,7 +707,8 @@ schedule_history / vote_history
 - 033은 빈 설정 이력 테이블과 조회용 뷰를 추가한다. 기존 일정·투표·카탈로그 데이터를 다시 쓰거나 기존 길드에 길던 설정을 채우지 않는다.
 - `boss_catalog_sync_state`는 길드별 마지막 동기화 버전과 그때의 추가·변경·삭제 건수를 저장한다.
 - `boss_definition_seed_state`는 이전 기본 보스 생성 표시로, 동기화 시 함께 채워 두지만 동기화 판단에는 쓰지 않는다.
-- `boss_schedules`는 보스 정의별 현재 일정 하나만 유지하고 보스 정의 삭제 시 cascade 삭제한다.
+- `boss_schedules`는 `(보스 정의, invasion_server)`별 현재 일정 하나만 유지하고 보스 정의 삭제 시 cascade 삭제한다. `invasion_server`는 침공 외 보스가 `0`, 침공 보스가 `1~5`다.
+- `invasion_servers`는 `(guild_id, slot)` 기본키와 `(guild_id, name)` unique 제약을 가진다. `schedule_history`와 `push_delivery_history`도 `invasion_server`를 고유 키에 포함해 서버별 occurrence와 알림을 구분한다.
 - `schedule_history`는 일정 occurrence와 투표 이벤트 스냅샷을 보존하며 현재 일정이나 보스 정의 삭제와 cascade되지 않는다. 기존 `vote_hidden` 값은 migration에서 해제하며 일정 삭제·교체 경로에서 더는 변경하지 않는다.
 - `participation_targets`는 `(guild_id, type, region, boss)`의 안정적인 보스 키를 저장하며 보스 정의 ID를 외래키로 참조하지 않는다. API 입력의 정의 ID는 service가 현재 길드 정의인지 검증하고 repository에서 안정 키로 저장한다. `boss_participants`, `participation_states`도 모두 guild ID와 정확한 voteKey로 범위를 제한한다.
 - 참여 조회는 `BOSS_HISTORY_RETENTION_DAYS` 기준 범위만 반환한다.
@@ -947,6 +965,7 @@ Flutter 이미지 선택
 | 2026-10-07 | 회원 부주 대상 캐릭터 조회 API 추가 | 활성 위임 대상과 해당 회원의 캐릭터만 조회하고 기존 세션 발급 API로 캐릭터 전환을 지원함 |
 | 2026-10-08 | 부주 계정 삭제 API 추가 | 활성 상태 변경 API를 제거하고 감사 가능한 계정 삭제와 기존 세션 무효화를 적용함 |
 | 2026-12-07 | 보스 목록 서버 고정 전환 | 보스는 모든 게임 서버에서 같으므로 길드별 추가·삭제·정렬·초기화를 막고, 서버 기준 목록 버전으로 모든 길드의 보스 정의를 ID를 유지한 채 동기화함 |
+| 2026-12-16 | 길드별 침공 서버 다중화 | 한 길드가 여러 침공 서버를 운영하므로 최대 5개 서버를 번호로 구분하고 이름은 변경 가능하게 저장함. 1번 서버가 기존 침공 일정·voteKey를 그대로 이어받아 데이터 이관 없이 호환을 유지함 |
 
 | 2026-10-08 | 부주 가입 코드 등록 추가 | 길드장이 발급한 DEPUTY 전용 가입 코드로 별도 부주 principal 계정을 직접 등록하도록 함 |
 

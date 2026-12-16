@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { BossesService } from '../../src/modules/bosses/bosses.service';
+import { InvasionServersService } from '../../src/modules/invasion-servers/invasion-servers.service';
 import { SchedulesRepository } from '../../src/modules/schedules/schedules.repository';
 import { SchedulesService } from '../../src/modules/schedules/schedules.service';
 
@@ -26,7 +27,11 @@ describe('schedule occurrence preservation', () => {
       sortOrder: 0,
     }));
     const save = vi.spyOn(repository, 'saveMany').mockImplementation(() => {});
-    const service = new SchedulesService(repository, bosses, 90);
+    const invasionServers = Object.create(
+      InvasionServersService.prototype,
+    ) as InvasionServersService;
+    vi.spyOn(invasionServers, 'resolveScheduleServer').mockReturnValue(null);
+    const service = new SchedulesService(repository, bosses, invasionServers, 90);
 
     expect(() =>
       service.saveSchedules(1, 1, [
@@ -40,6 +45,7 @@ describe('schedule occurrence preservation', () => {
         boss: 'first',
         spawnTime: 200,
         bossDefinitionId: 1,
+        invasionServer: null,
       }),
     ]);
   });

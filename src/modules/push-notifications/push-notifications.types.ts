@@ -26,6 +26,9 @@ export interface BossPushCandidate {
   type: string;
   region: string;
   boss: string;
+  /** Stored invasion server: 0 for non-invasion bosses, 1..5 for invasion bosses. */
+  invasionServer: number;
+  invasionServerName: string | null;
   spawnTime: number;
   leadSeconds: BossNotificationLeadSeconds;
   userId: number;
